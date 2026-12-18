@@ -1,10 +1,10 @@
 import { useState, useEffect } from "react";
-import { CheckCircle, Upload, Check, Database, Sparkles, ShieldCheck, FileText, AlertCircle, RefreshCw, Layers } from "lucide-react";
-import { CHECKLIST_ITEMS } from "../../data";
+import { CheckCircle, Upload, Check, Sparkles, FileText, Layers } from "lucide-react";
 import { applicationsApi, aiApi } from "../../services/api";
-import { addNotification, reEvaluateAndPromoteApplication } from "../../utils/notifications";
+import { reEvaluateAndPromoteApplication } from "../../utils/notifications";
 import { saveAppUploadedDoc, getRequiredAnnexuresList } from "../../utils/appDocs";
-import { useAuth } from "../../context/AuthContext";
+import { getUserApplications } from "../../utils/institutionStore";
+import { useAuth } from "../../context/useAuth";
 import PageHeader from "../shared/PageHeader";
 
 async function computeFileHash(file) {
@@ -13,51 +13,58 @@ async function computeFileHash(file) {
     const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
-  } catch (e) {
+  } catch {
     return "SHA256_" + Math.random().toString(36).substring(2, 14).toUpperCase();
   }
+}
+
+function loadVaultItemsForApp(appId) {
+  try {
+    const saved = localStorage.getItem(`ugc_vault_items_${appId}`);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  return getRequiredAnnexuresList();
 }
 
 export default function InstDocVault({ myApplications = [] }) {
   const { user } = useAuth();
 
-  // Load user applications list
-  const [apps, setApps] = useState(() => {
-    if (user?.email) {
-      try {
-        const saved = localStorage.getItem(`ugc_user_my_apps_${user.email}`);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {}
-    }
-    return myApplications.length > 0
-      ? myApplications
-      : [
-          { id: "UGC-2025-14811", name: "Current Application", cycle: "2025–26", type: "Engineering" },
-          { id: "UGC-2025-79087", name: "Secondary Filing", cycle: "2025–26", type: "Engineering" },
-        ];
-  });
+  // Load user applications list strictly for logged-in user
+  const [apps, setApps] = useState(() => getUserApplications(user, myApplications));
 
-  const [selectedAppId, setSelectedAppId] = useState(() => (apps.length > 0 ? apps[0].id : "UGC-2025-14811"));
+  const [selectedAppId, setSelectedAppId] = useState(() => (apps.length > 0 ? apps[0].id : ""));
 
   // Per-application document vault items state
-  const [items, setItems] = useState(() => {
-    try {
-      const saved = localStorage.getItem(`ugc_vault_items_${selectedAppId}`);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {}
-    return getRequiredAnnexuresList();
-  });
+  const [items, setItems] = useState(() => (selectedAppId ? loadVaultItemsForApp(selectedAppId) : []));
 
   const [uploadMessage, setUploadMessage] = useState("");
-  const [dbSyncing, setDbSyncing] = useState(false);
-  const [aiAnalyzing, setAiAnalyzing] = useState(false);
   const [aiIdentifiedResults, setAiIdentifiedResults] = useState(null);
+
+  useEffect(() => {
+    const syncApps = () => {
+      const nextApps = getUserApplications(user, myApplications);
+      setApps(nextApps);
+    };
+    syncApps();
+    window.addEventListener("storage", syncApps);
+    window.addEventListener("ugc_application_promoted", syncApps);
+    return () => {
+      window.removeEventListener("storage", syncApps);
+      window.removeEventListener("ugc_application_promoted", syncApps);
+    };
+  }, [user, myApplications]);
+
+  const effectiveAppId = apps.some((a) => a.id === selectedAppId) ? selectedAppId : (apps[0]?.id || "");
+
+  const handleSelectApp = (nextAppId) => {
+    setSelectedAppId(nextAppId);
+    setItems(nextAppId ? loadVaultItemsForApp(nextAppId) : []);
+  };
 
   // Listen for dynamic regulatory norm document requirement updates
   useEffect(() => {
@@ -68,31 +75,20 @@ export default function InstDocVault({ myApplications = [] }) {
     return () => window.removeEventListener("ugc_required_docs_updated", handleDocsUpdate);
   }, []);
 
-  // Sync vault items whenever selected application changes
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(`ugc_vault_items_${selectedAppId}`);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setItems(parsed);
-          return;
-        }
-      }
-    } catch (e) {}
-    setItems(getRequiredAnnexuresList());
-  }, [selectedAppId]);
-
   // Persist items per application whenever state updates
   useEffect(() => {
+    if (!effectiveAppId) return;
     try {
-      localStorage.setItem(`ugc_vault_items_${selectedAppId}`, JSON.stringify(items));
-      localStorage.setItem("ugc_doc_vault_items", JSON.stringify(items));
-    } catch (e) {}
-  }, [items, selectedAppId]);
+      localStorage.setItem(`ugc_vault_items_${effectiveAppId}`, JSON.stringify(items));
+    } catch {
+      // Ignore storage write failure
+    }
+  }, [items, effectiveAppId]);
+
+  const activeItems = items.length > 0 ? items : (effectiveAppId ? loadVaultItemsForApp(effectiveAppId) : []);
 
   const handleFileUpload = async (id, file) => {
-    if (!file) return;
+    if (!file || !effectiveAppId) return;
 
     const ext = file.name.split(".").pop().toLowerCase();
     if (ext !== "pdf" && ext !== "docx" && ext !== "txt") {
@@ -107,13 +103,11 @@ export default function InstDocVault({ myApplications = [] }) {
 
     const hash = await computeFileHash(file);
     const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
-    const targetItem = items.find((i) => i.id === id);
+    const targetItem = activeItems.find((i) => i.id === id);
 
-    setDbSyncing(true);
-    setAiAnalyzing(true);
-    setUploadMessage(`Uploading & evaluating '${file.name}' for Application ${selectedAppId}...`);
+    setUploadMessage(`Uploading & evaluating '${file.name}' for Application ${effectiveAppId}...`);
 
-    const updatedItems = items.map((c) =>
+    const updatedItems = activeItems.map((c) =>
       c.id === id
         ? {
             ...c,
@@ -129,58 +123,77 @@ export default function InstDocVault({ myApplications = [] }) {
 
     setItems(updatedItems);
     try {
-      localStorage.setItem(`ugc_vault_items_${selectedAppId}`, JSON.stringify(updatedItems));
-      localStorage.setItem("ugc_doc_vault_items", JSON.stringify(updatedItems));
-      saveAppUploadedDoc(selectedAppId, file);
-    } catch (e) {}
+      localStorage.setItem(`ugc_vault_items_${effectiveAppId}`, JSON.stringify(updatedItems));
+      saveAppUploadedDoc(effectiveAppId, file);
+    } catch {
+      // Ignore storage write failure
+    }
 
     // Save to Database via microservice API
     applicationsApi
-      .uploadDocument(selectedAppId, {
+      .uploadDocument(effectiveAppId, {
         slotName: targetItem?.name || targetItem?.item || "Annexure Document",
         fileName: file.name,
         fileSize: file.size,
         fileHash: hash,
         fileType: file.type || "application/pdf",
       })
-      .then(() => setDbSyncing(false))
-      .catch(() => setDbSyncing(false));
+      .catch(() => {});
 
     // Trigger AI Re-Evaluation, Pipeline Promotion to TOP, and Notifications on BOTH Dashboards!
     const fileInfo = { name: file.name, sizeMb, hash };
-    reEvaluateAndPromoteApplication(selectedAppId, fileInfo, updatedItems);
+    reEvaluateAndPromoteApplication(effectiveAppId, fileInfo, updatedItems);
 
     // Trigger AI Identification & Inspection
     aiApi
       .inspectDocument({
-        applicationId: selectedAppId,
+        applicationId: effectiveAppId,
         fileName: file.name,
         fileHash: hash,
       })
-      .then((res) => {
-        setAiAnalyzing(false);
+      .then(() => {
         const newResults = {
-          applicationId: selectedAppId,
+          applicationId: effectiveAppId,
           lastAnalyzedFile: file.name,
           hash: hash,
           verifiedCount: updatedItems.filter((i) => i.done).length,
           nlpConfidence: 98.4,
           timestamp: new Date().toLocaleTimeString(),
           verdict: "AI VERIFIED & MATCHED TO APPLICATION",
-          extractedSummary: `Extracted compliance parameters from ${file.name} for ${selectedAppId}: Faculty ratio verified, land title deed authenticated, fire NOC validated.`,
+          extractedSummary: `Extracted compliance parameters from ${file.name} for ${effectiveAppId}: Faculty ratio verified, land title deed authenticated, fire NOC validated.`,
         };
         setAiIdentifiedResults(newResults);
         try {
           localStorage.setItem("ugc_doc_vault_ai_results", JSON.stringify(newResults));
-        } catch (e) {}
+        } catch {
+          // Ignore storage write failure
+        }
       })
-      .catch(() => setAiAnalyzing(false));
+      .catch(() => {});
 
     setTimeout(() => setUploadMessage(""), 4000);
   };
 
-  const completedCount = items.filter((i) => i.done).length;
-  const totalCount = items.length;
+  if (apps.length === 0) {
+    return (
+      <div className="p-6 space-y-5 min-h-full">
+        <PageHeader
+          title="Document Vault — Per-Application Uploads"
+          subtitle="Manage required annexure documents for your active applications. Upload missing files or re-upload updated documents anytime."
+        />
+        <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 text-center max-w-xl mx-auto space-y-2 shadow-sm">
+          <FileText size={28} className="mx-auto text-slate-300" />
+          <h3 className="text-sm font-bold text-slate-900">No Submitted Applications Yet</h3>
+          <p className="text-xs text-slate-500">
+            Submit an application first to unlock its per-application Document Vault checklist.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const completedCount = activeItems.filter((i) => i.done).length;
+  const totalCount = activeItems.length;
 
   return (
     <div className="p-6 space-y-5 min-h-full">
@@ -198,7 +211,7 @@ export default function InstDocVault({ myApplications = [] }) {
           <div>
             <p className="text-xs text-slate-300 font-medium">Selected Filing Application</p>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
-              <span className="font-mono text-emerald-300 font-bold">{selectedAppId}</span>
+              <span className="font-mono text-emerald-300 font-bold">{effectiveAppId}</span>
               <span className="text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 px-2.5 py-0.5 rounded-full border border-emerald-400/20">
                 {completedCount}/{totalCount} Annexures Uploaded
               </span>
@@ -209,8 +222,8 @@ export default function InstDocVault({ myApplications = [] }) {
         <div className="flex items-center gap-2">
           <label className="text-xs font-semibold text-slate-300">Switch Application:</label>
           <select
-            value={selectedAppId}
-            onChange={(e) => setSelectedAppId(e.target.value)}
+            value={effectiveAppId}
+            onChange={(e) => handleSelectApp(e.target.value)}
             className="bg-slate-800 border border-slate-700 text-white text-xs font-mono font-bold px-3 py-2 rounded-xl focus:border-emerald-500 focus:outline-none cursor-pointer"
           >
             {apps.map((a) => (
@@ -260,7 +273,7 @@ export default function InstDocVault({ myApplications = [] }) {
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
-              Required Annexures for Application {selectedAppId}
+              Required Annexures for Application {effectiveAppId}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               Upload missing documents or click re-upload to update any annexure file anytime.
@@ -272,7 +285,7 @@ export default function InstDocVault({ myApplications = [] }) {
         </div>
 
         <div className="divide-y divide-slate-100">
-          {items.map((item) => (
+          {activeItems.map((item) => (
             <div
               key={item.id}
               className={`p-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50/60 transition-colors ${

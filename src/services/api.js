@@ -1,16 +1,13 @@
 import {
   APPLICATIONS,
-  MY_APPLICATIONS,
-  PIPELINE_STAGES,
-  COMPLIANCE_BY_TYPE,
-  TREND_DATA,
-  EVALUATOR_CONSISTENCY,
   ANOMALIES,
   NLP_PARAMETERS,
 } from "../data";
 import { saveResolvedAnomalyId, saveDispatchedNotice } from "../utils/anomalies";
 
-const API_BASE_URL = import.meta.env?.VITE_API_BASE_URL || "http://localhost:8090";
+function getBaseUrl() {
+  return import.meta.env?.VITE_API_BASE_URL || "";
+}
 
 function getAuthHeaders(endpoint = "") {
   const token = localStorage.getItem("ugc_auth_token");
@@ -34,6 +31,18 @@ function getAuthHeaders(endpoint = "") {
   };
 }
 
+function fireAndForgetPost(endpoint, payload) {
+  try {
+    fetch(`${getBaseUrl()}${endpoint}`, {
+      method: "POST",
+      headers: getAuthHeaders(endpoint),
+      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+    }).catch(() => {});
+  } catch {
+    // Ignore background sync failures when offline
+  }
+}
+
 // Generate valid 3-part JWT structure for offline fallback
 function createMockJwtToken(email, role) {
   const header = btoa(JSON.stringify({ alg: "HS256", typ: "JWT" }));
@@ -51,8 +60,7 @@ function createMockJwtToken(email, role) {
 
 async function request(endpoint, options = {}, fallbackData = null) {
   try {
-    let baseUrl = import.meta.env?.VITE_API_BASE_URL || "";
-    const url = `${baseUrl}${endpoint}`;
+    const url = `${getBaseUrl()}${endpoint}`;
 
     const headers = {
       ...getAuthHeaders(endpoint),
@@ -69,17 +77,24 @@ async function request(endpoint, options = {}, fallbackData = null) {
       try {
         const errorJson = await response.json();
         errorMessage = errorJson.message || errorJson.error || errorJson.detail || errorMessage;
-      } catch (e) {
+      } catch {
         try {
           const errorText = await response.text();
           if (errorText) errorMessage = errorText;
-        } catch (t) {}
+        } catch {
+          // Ignore body read failure
+        }
       }
 
       throw new Error(errorMessage);
     }
 
-    const data = await response.json();
+    if (response.status === 204) {
+      return typeof fallbackData === "function" ? fallbackData() : (fallbackData ?? { ok: true });
+    }
+
+    const rawText = await response.text();
+    const data = rawText ? JSON.parse(rawText) : (fallbackData ?? { ok: true });
     if (data && data.status === "SIMULATED" && fallbackData !== null) {
       return typeof fallbackData === "function" ? fallbackData() : fallbackData;
     }
@@ -390,7 +405,9 @@ export const authApi = {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) return request("/api/v1/auth/users", { method: "GET" }, parsed);
       }
-    } catch (e) {}
+    } catch {
+      // Fall back to default pending users
+    }
 
     return request("/api/v1/auth/users", { method: "GET" }, defaultPendingUsers);
   },
@@ -499,6 +516,16 @@ export const applicationsApi = {
       },
       { id, status, notes }
     ),
+
+  delete: (id) =>
+    request(
+      `/api/v1/applications/${id}/status`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ status: "DELETED", stage: "Deleted by Institution" }),
+      },
+      { id, status: "DELETED", deleted: true }
+    ),
 };
 
 // ----------------------------------------------------
@@ -507,40 +534,21 @@ export const applicationsApi = {
 import { getStoredReports, saveReportToDatabase } from "../utils/reportsDb";
 
 export const analyticsApi = {
-  getPipelineStages: () => Promise.resolve(PIPELINE_STAGES),
-  getComplianceByType: () => Promise.resolve(COMPLIANCE_BY_TYPE),
-  getTrends: () => Promise.resolve(TREND_DATA),
-  getEvaluatorConsistency: () => Promise.resolve(EVALUATOR_CONSISTENCY),
+  getPipelineStages: () => request("/api/v1/analytics/pipeline-stages", {}, null),
+  getComplianceByType: () => request("/api/v1/analytics/compliance-by-type", {}, null),
+  getTrends: () => request("/api/v1/analytics/trends", {}, null),
   getReports: () => Promise.resolve(getStoredReports()),
   saveReport: (payload) => {
     saveReportToDatabase(payload);
-    try {
-      fetch("/api/v1/analytics/reports", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }).catch(() => {});
-    } catch (e) {}
+    fireAndForgetPost("/api/v1/analytics/reports", payload);
     return Promise.resolve(payload);
   },
   saveAppReport: (appId, payload) => {
-    try {
-      fetch(`/api/v1/analytics/reports/application/${appId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }).catch(() => {});
-    } catch (e) {}
+    fireAndForgetPost(`/api/v1/analytics/reports/application/${appId}`, payload);
     return Promise.resolve(payload);
   },
   generateReport: (appId) => Promise.resolve({ reportId: `REP-${appId}`, applicationId: appId, downloadUrl: "#" }),
-  getSummary: () => Promise.resolve({
-    totalApplications: 1420,
-    compliantCount: 1180,
-    nonCompliantCount: 140,
-    pendingReviewCount: 100,
-    averageComplianceRate: 88.5,
-  }),
+  getSummary: () => request("/api/v1/analytics/summary", {}, null),
 };
 
 // ----------------------------------------------------
@@ -550,23 +558,12 @@ export const anomalyApi = {
   getAll: () => request("/api/v1/anomalies", {}, ANOMALIES),
   getByAppId: (appId) => request(`/api/v1/anomalies/application/${appId}`, {}, ANOMALIES.filter((a) => a.applicationId === appId)),
   flagDiscrepancy: (payload) => {
-    try {
-      fetch("/api/v1/anomalies", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }).catch(() => {});
-    } catch (e) {}
+    fireAndForgetPost("/api/v1/anomalies", payload);
     return Promise.resolve(payload);
   },
   resolve: (id) => {
     saveResolvedAnomalyId(id);
-    try {
-      fetch(`/api/v1/anomalies/${id}/resolve`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      }).catch(() => {});
-    } catch (e) {}
+    fireAndForgetPost(`/api/v1/anomalies/${id}/resolve`);
     return Promise.resolve({ id, status: "RESOLVED" });
   },
   dispatchNotice: (id, noticeText) => {
@@ -600,13 +597,7 @@ export const anomalyApi = {
 export const nlpApi = {
   getParametersByAppId: (appId) => request(`/api/v1/nlp/parameters/application/${appId}`, {}, NLP_PARAMETERS),
   saveParametersBatch: (parameters) => {
-    try {
-      fetch("/api/v1/nlp/parameters/batch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(parameters),
-      }).catch(() => {});
-    } catch (e) {}
+    fireAndForgetPost("/api/v1/nlp/parameters/batch", parameters);
     return Promise.resolve(parameters);
   },
   extractParameters: (formData) =>
@@ -634,27 +625,15 @@ export const nlpApi = {
 export const mlApi = {
   getScore: (appId) => request(`/api/v1/ml/score/${appId}`, {}, { applicationId: appId, approvalProbability: 85.0, riskTier: "Low" }),
   saveScore: (payload) => {
-    try {
-      fetch("/api/v1/ml/score", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }).catch(() => {});
-    } catch (e) {}
+    fireAndForgetPost("/api/v1/ml/score", payload);
     return Promise.resolve(payload);
   },
   predict: (payload) => {
-    try {
-      fetch("/api/v1/ml/score", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          applicationId: payload.applicationId || "APP-2024-0891",
-          approvalProbability: payload.probability || 88.5,
-          riskTier: payload.riskCategory || "Low",
-        }),
-      }).catch(() => {});
-    } catch (e) {}
+    fireAndForgetPost("/api/v1/ml/score", {
+      applicationId: payload.applicationId || "APP-2024-0891",
+      approvalProbability: payload.probability || 88.5,
+      riskTier: payload.riskCategory || "Low",
+    });
     return request(
       "/api/v1/ml/predict",
       {
@@ -675,7 +654,7 @@ export const mlApi = {
     const faculty = payload.facultyRatioScore ?? 60;
     const infra = payload.infrastructureScore ?? 60;
 
-    let prob = 5;
+    let prob;
     if (docComp <= 0) {
       prob = 5;
     } else if (docComp < 25) {
@@ -688,19 +667,6 @@ export const mlApi = {
       if (infra < 50) raw -= 15;
       prob = Math.min(98, Math.max(10, Math.round(raw)));
     }
-
-    const appId = payload.applicationId || "APP-2024-0891";
-    try {
-      fetch("/api/v1/ml/score", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          applicationId: appId,
-          approvalProbability: prob,
-          riskTier: prob >= 70 ? "Low" : prob >= 45 ? "Medium" : "High",
-        }),
-      }).catch(() => {});
-    } catch (e) {}
 
     return Promise.resolve({
       simulatedProbability: prob,
@@ -754,14 +720,6 @@ export const aiApi = {
       executiveSummary: `AI Analysis synthesized 14 extracted NLP parameters and XGBoost ML probability model for ${payload?.applicationId || "APP-2024-0891"}. Document authenticity verified. Faculty headcount meets prescribed benchmarks.`,
       evaluatorNotes: "All mandatory annexure files successfully parsed and cryptographically hashed.",
     };
-
-    try {
-      fetch("/api/v1/ai/self-assessment-report", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(reportData),
-      }).catch(() => {});
-    } catch (e) {}
 
     return request(
       "/api/v1/ai/self-assessment-report",

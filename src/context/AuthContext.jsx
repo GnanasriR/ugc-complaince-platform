@@ -1,7 +1,6 @@
-import { createContext, useState, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { authApi } from "../services/api";
-
-export const AuthContext = createContext(null);
+import { AuthContext } from "./authContextDef";
 
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem("ugc_auth_token") || null);
@@ -31,15 +30,18 @@ export function AuthProvider({ children }) {
     setLoading(true);
     try {
       const cleanEmail = (email || "").trim().toLowerCase();
-      const isAdmin = cleanEmail.includes("admin@ugc.gov.in") || cleanEmail.startsWith("admin");
+      const isExpertAdmin = cleanEmail.includes("expert.admin") || cleanEmail.includes("expert");
+      const isAdmin = !isExpertAdmin && (cleanEmail.includes("admin@ugc.gov.in") || cleanEmail.startsWith("admin"));
 
       // Check pending admin approval status for non-admin users
-      if (!isAdmin) {
+      if (!isAdmin && !isExpertAdmin) {
         let pendingRequests = [];
         try {
           const saved = localStorage.getItem("ugc_pending_registrations");
           if (saved) pendingRequests = JSON.parse(saved);
-        } catch (e) {}
+        } catch {
+          pendingRequests = [];
+        }
 
         const userPendingRec = pendingRequests.find(
           (u) => (u.email || "").trim().toLowerCase() === cleanEmail
@@ -61,6 +63,7 @@ export function AuthProvider({ children }) {
       const res = await authApi.login({ email, password });
       if (res && res.token) {
         const isUgcOfficer =
+          isExpertAdmin ||
           isAdmin ||
           cleanEmail.includes("@ugc.gov.in") ||
           cleanEmail.includes("@aicte.gov.in") ||
@@ -71,23 +74,36 @@ export function AuthProvider({ children }) {
         const loggedUser = {
           id: Date.now(),
           email: email,
-          fullName: isAdmin
-            ? "System Administrator (admin@ugc.gov.in)"
-            : isUgcOfficer
-              ? "UGC Regulatory Officer (Shali)"
-              : "Institutional Applicant",
-          institutionName: isAdmin
-            ? "UGC National Super Admin Desk"
-            : isUgcOfficer
-              ? "UGC Compliance Cell"
-              : "State Technological University",
-          role: isAdmin ? "ROLE_ADMIN" : isUgcOfficer ? "ROLE_UGC_OFFICER" : (res.user?.role || "ROLE_INSTITUTION"),
-          officialRole: isAdmin ? "admin" : isUgcOfficer ? "evaluator" : "institution",
+          fullName: isExpertAdmin
+            ? "Expert Committee Admin (Dr. R. K. Sharma)"
+            : isAdmin
+              ? "System Administrator (admin@ugc.gov.in)"
+              : isUgcOfficer
+                ? "UGC Regulatory Officer (Shali)"
+                : "Institutional Applicant",
+          institutionName: isExpertAdmin
+            ? "UGC Expert Evaluation & Final Approval Committee"
+            : isAdmin
+              ? "UGC National Super Admin Desk"
+              : isUgcOfficer
+                ? "UGC Compliance Cell"
+                : "State Technological University",
+          role: isExpertAdmin
+            ? "ROLE_EXPERT_ADMIN"
+            : isAdmin
+              ? "ROLE_ADMIN"
+              : isUgcOfficer
+                ? "ROLE_UGC_OFFICER"
+                : (res.user?.role || "ROLE_INSTITUTION"),
+          officialRole: isExpertAdmin ? "expert_admin" : isAdmin ? "admin" : isUgcOfficer ? "evaluator" : "institution",
           status: "ACTIVE",
           ...(res.user || {}),
         };
 
-        if (isAdmin) {
+        if (isExpertAdmin) {
+          loggedUser.role = "ROLE_EXPERT_ADMIN";
+          loggedUser.officialRole = "expert_admin";
+        } else if (isAdmin) {
           loggedUser.role = "ROLE_ADMIN";
           loggedUser.officialRole = "admin";
         } else if (isUgcOfficer) {
@@ -171,5 +187,3 @@ export function AuthProvider({ children }) {
     </AuthContext.Provider>
   );
 }
-
-export { useAuth } from "./useAuth";

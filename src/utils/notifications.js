@@ -33,7 +33,7 @@ export function addNotification(portal, notification) {
     );
 
     return newEntry;
-  } catch (e) {
+  } catch {
     return null;
   }
 }
@@ -46,7 +46,9 @@ export function getNotifications(portal) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   return NOTIFICATIONS[portal] || [];
 }
@@ -58,7 +60,7 @@ export function markNotificationsAsRead(portal) {
     localStorage.setItem(key, JSON.stringify(items));
     window.dispatchEvent(new CustomEvent("ugc_notification_added", { detail: { portal } }));
     return items;
-  } catch (e) {
+  } catch {
     return [];
   }
 }
@@ -161,7 +163,9 @@ export function reEvaluateAndPromoteApplication(appId, fileInfo, updatedItems) {
           }
         }
       }
-    } catch (e) {}
+    } catch {
+    // Ignore storage error
+  }
 
     // Dispatch Notifications to BOTH Dashboards!
     // 1. Institution Dashboard Notification
@@ -188,7 +192,7 @@ export function reEvaluateAndPromoteApplication(appId, fileInfo, updatedItems) {
     );
 
     return reEvaluatedApp;
-  } catch (e) {
+  } catch {
     return null;
   }
 }

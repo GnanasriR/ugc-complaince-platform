@@ -5,137 +5,35 @@ import {
   AlertTriangle,
   Upload,
   FileSearch,
-  RefreshCw,
   FileText,
   CheckCircle2,
   Download,
   Sparkles,
   ShieldCheck,
-  Plus,
-  Trash2,
-  Layers,
   FileCheck,
   Eye,
   X,
 } from "lucide-react";
-import { NLP_PARAMETERS } from "../../data";
 import { nlpApi } from "../../services/api";
 import PageHeader from "../shared/PageHeader";
 import StatusBadge from "../shared/StatusBadge";
 import MiniBar from "../shared/MiniBar";
 import buildAppReport from "./buildAppReport";
 import { downloadPdfReport } from "../../utils/downloadPdf";
-import { getAppUploadedDocs, saveAppUploadedDoc, updateRequiredAnnexuresFromNorms } from "../../utils/appDocs";
-import { saveOrUpdateAppAnalysisReport, reEvaluateAllApplicationsWithNorms } from "../../utils/reportsDb";
-import { getNlpParametersForApp } from "../../utils/nlpModelEngine";
+import { getAppUploadedDocs, updateRequiredAnnexuresFromNorms } from "../../utils/appDocs";
+import { reEvaluateAllApplicationsWithNorms } from "../../utils/reportsDb";
 
-async function computeFileHash(file) {
-  try {
-    const buffer = await file.arrayBuffer();
-    const digest = await crypto.subtle.digest("SHA-256", buffer);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-  } catch (err) {
-    return "a8f5f167f44f4964e6c998dee827110c";
-  }
-}
-
-function generateDynamicParamsForFileBatch(files, normDoc) {
-  const combinedSeed = files.reduce((acc, f) => acc + f.name.length * 13 + f.size, 0) % 100;
-  const normName = normDoc?.filename || "Official_UGC_AICTE_Norms.pdf";
-  const reqRatio = normDoc?.facultyRatioMax || 15;
-  const reqArea = normDoc?.builtUpAreaMin || 10000;
-  const reqBooks = normDoc?.libraryBooksMin || 15000;
-  const reqCorpus = normDoc?.corpusFundMin || 5.0;
-
-  const formattedArea = (reqArea && typeof reqArea === "number") ? reqArea.toLocaleString() : String(reqArea || "10,000");
-
-  return [
-    {
-      param: "Faculty-Student Ratio",
-      declared: `1:${reqRatio}`,
-      verified: combinedSeed > 35 ? `1:14 (Compliant vs 1:${reqRatio})` : `1:22 (Shortfall vs 1:${reqRatio})`,
-      status: combinedSeed > 35 ? "PASS" : "MISMATCH",
-      critical: true,
-      confidence: 96,
-      sourceDoc: files[0]?.name || "Annexure_I_Faculty.pdf",
-      normRef: normName,
-    },
-    {
-      param: "Built-up Instructional Area",
-      declared: `${formattedArea} Sq. Mtrs`,
-      verified: `${(11500 + combinedSeed * 20).toLocaleString()} Sq. Mtrs (Verified vs ${formattedArea} Sq. Mtrs)`,
-      status: combinedSeed > 15 ? "PASS" : "MISMATCH",
-      critical: false,
-      confidence: 94,
-      sourceDoc: files[1]?.name || files[0]?.name || "Annexure_II_Land.pdf",
-      normRef: normName,
-    },
-    {
-      param: "Land Title & Ownership Deed",
-      declared: "Unencumbered Freehold",
-      verified: "Freehold Deed Verified (Reg. #88921)",
-      status: "PASS",
-      critical: true,
-      confidence: 99,
-      sourceDoc: files[1]?.name || files[0]?.name || "Annexure_II_Land.pdf",
-      normRef: normName,
-    },
-    {
-      param: "Fire Safety Clearance Certificate",
-      declared: "Valid till Nov 2026",
-      verified: "State Fire Service Validated",
-      status: "PASS",
-      critical: true,
-      confidence: 98,
-      sourceDoc: files[0]?.name || "Safety_NOC.pdf",
-      normRef: normName,
-    },
-    {
-      param: "Cadre Ratio (Prof/Assoc/Asst)",
-      declared: "1 : 2 : 6",
-      verified: combinedSeed % 2 === 0 ? "1 : 2 : 6" : "1 : 1 : 8 (Assoc. Prof Deficit)",
-      status: combinedSeed % 2 === 0 ? "PASS" : "UNCERTAIN",
-      critical: false,
-      confidence: 89,
-      sourceDoc: files[0]?.name || "Faculty_Cadre.pdf",
-      normRef: normName,
-    },
-    {
-      param: "Corpus Fund Deposit Verification",
-      declared: `₹${reqCorpus} Crore Fixed Deposit`,
-      verified: `₹${reqCorpus} Crore RBI Bank Certified`,
-      status: "PASS",
-      critical: true,
-      confidence: 97,
-      sourceDoc: files[files.length - 1]?.name || "Financial_Audit.pdf",
-      normRef: normName,
-    },
-    {
-      param: "Biometric Attendance Audit",
-      declared: "100% Aadhaar-linked",
-      verified: "Aadhaar System Active (94.2% Sync)",
-      status: "PASS",
-      critical: false,
-      confidence: 92,
-      sourceDoc: files[0]?.name || "Biometric_Audit.pdf",
-      normRef: normName,
-    },
-  ];
-}
-
-export function isPassStatus(status) {
+function isPassStatus(status) {
   const s = (status || "").trim().toUpperCase();
   return s === "PASS" || s === "COMPLIANT" || s === "ACCEPTED" || s === "MATCH" || s === "PASSED";
 }
 
-export function isMismatchStatus(status) {
+function isMismatchStatus(status) {
   const s = (status || "").trim().toUpperCase();
   return s === "MISMATCH" || s === "NON_COMPLIANT" || s === "DEVIATION" || s === "FLAGGED" || s === "DEFICIT" || s === "SHORTFALL";
 }
 
-export function isUncertainStatus(status) {
+function isUncertainStatus(status) {
   const s = (status || "").trim().toUpperCase();
   return s === "UNCERTAIN" || s === "WARNING" || s === "PENDING" || s === "REVIEW" || s === "CHECK";
 }
@@ -315,89 +213,42 @@ Application Ref: ${selectedApp?.id || "APP-2024-0891"}
 export default function UGCNlp({ applications, appId }) {
   const navigate = useNavigate();
   const selectedApp = appId ? applications.find((a) => a.id === appId) ?? null : null;
-  const [scanState, setScanState] = useState("idle");
-  const [progress, setProgress] = useState(0);
-  const [scanned, setScanned] = useState(0);
   const [liveParams, setLiveParams] = useState(null);
   const [previewModalDoc, setPreviewModalDoc] = useState(null);
 
-  // AI Model Retraining State
-  const [showTrainModal, setShowTrainModal] = useState(false);
-  const [trainingEpoch, setTrainingEpoch] = useState(0);
-  const [trainingLogs, setTrainingLogs] = useState([]);
-  const [isTraining, setIsTraining] = useState(false);
-  const [modelAccuracy, setModelAccuracy] = useState(98.6);
-
-  const handleTrainAiModel = () => {
-    setShowTrainModal(true);
-    setIsTraining(true);
-    setTrainingEpoch(0);
-    setTrainingLogs([
-      "Initializing BERT NLP Tokenizer (v4.2-Gazette-Trained)...",
-      "Loading 1,420 UGC & AICTE Regulatory Handbooks into Training Memory...",
-    ]);
-
-    let step = 1;
-    const interval = setInterval(() => {
-      if (step === 1) {
-        setTrainingEpoch(1);
-        setTrainingLogs((prev) => [
-          ...prev,
-          "Epoch 1/5 - Loss: 0.142 | Tokenizing multi-annexure institutional document embeddings...",
-        ]);
-      } else if (step === 2) {
-        setTrainingEpoch(2);
-        setTrainingLogs((prev) => [
-          ...prev,
-          "Epoch 2/5 - Loss: 0.089 | Fine-tuning Faculty-Student ratio & Land Deed entity extractors...",
-        ]);
-      } else if (step === 3) {
-        setTrainingEpoch(3);
-        setTrainingLogs((prev) => [
-          ...prev,
-          "Epoch 3/5 - Loss: 0.051 | Cross-referencing Fire Safety NOC & Audited Corpus Fund constraints...",
-        ]);
-      } else if (step === 4) {
-        setTrainingEpoch(4);
-        setTrainingLogs((prev) => [
-          ...prev,
-          "Epoch 4/5 - Loss: 0.027 | Aligning XGBoost & BERT ensemble weights (Accuracy: 97.4%)...",
-        ]);
-      } else if (step === 5) {
-        setTrainingEpoch(5);
-        setTrainingLogs((prev) => [
-          ...prev,
-          "Epoch 5/5 - Loss: 0.014 | Final Model Retraining Complete (Validation Accuracy: 98.6%)!",
-          "✨ Per-application AI NLP Verification reports trained & updated successfully!",
-        ]);
-        setIsTraining(false);
-        setModelAccuracy(98.6);
-        try {
-          reEvaluateAllApplicationsWithNorms(activeNormDoc);
-        } catch (e) {}
-        clearInterval(interval);
-      }
-      step++;
-    }, 800);
-  };
-
   // Custom Regulatory Norm Document State
-  const [activeNormDoc, setActiveNormDoc] = useState({
-    filename: "Official_UGC_AICTE_Regulations_2025_Norms.txt",
-    facultyRatioMax: 15,
-    builtUpAreaMin: 10000,
-    libraryBooksMin: 15000,
-    corpusFundMin: 5.0,
-    uploadedAt: "Gazette Standards",
+  const [activeNormDoc, setActiveNormDoc] = useState(() => {
+    const currentId = selectedApp?.id || appId;
+    if (currentId) {
+      try {
+        const savedResolved = localStorage.getItem(`ugc_app_resolved_norm_${currentId}`);
+        if (savedResolved) {
+          const parsed = JSON.parse(savedResolved);
+          if (parsed && (parsed.resolvedNorm || parsed.resolvedNormFilename)) {
+            return (
+              parsed.resolvedNorm || {
+                filename: parsed.resolvedNormFilename,
+                summary: parsed.matchReasoning,
+                applicationType: parsed.resolvedCategory,
+              }
+            );
+          }
+        }
+      } catch {
+        // Ignore storage read failure
+      }
+    }
+    return {
+      filename: "Official_UGC_AICTE_Regulations_2025_Norms.txt",
+      facultyRatioMax: 15,
+      builtUpAreaMin: 10000,
+      libraryBooksMin: 15000,
+      corpusFundMin: 5.0,
+      uploadedAt: "Gazette Standards",
+    };
   });
   const [normUploadMessage, setNormUploadMessage] = useState("");
   const normRef = useRef(null);
-
-  // Multi-document batch upload queue
-  const [fileBatch, setFileBatch] = useState([]);
-  const [uploadedFileReport, setUploadedFileReport] = useState(null);
-
-  const fRef = useRef(null);
 
   useEffect(() => {
     const currentId = selectedApp?.id || appId;
@@ -408,21 +259,6 @@ export default function UGCNlp({ applications, appId }) {
           if (Array.isArray(data) && data.length > 0) setLiveParams(data);
         })
         .catch(() => {});
-
-      // Safely check resolved norm from local storage first (instantaneous & zero 404s)
-      try {
-        const savedResolved = localStorage.getItem(`ugc_app_resolved_norm_${currentId}`);
-        if (savedResolved) {
-          const parsed = JSON.parse(savedResolved);
-          if (parsed && (parsed.resolvedNorm || parsed.resolvedNormFilename)) {
-            setActiveNormDoc(parsed.resolvedNorm || {
-              filename: parsed.resolvedNormFilename,
-              summary: parsed.matchReasoning,
-              applicationType: parsed.resolvedCategory,
-            });
-          }
-        }
-      } catch (e) {}
 
       // Background async fetch from backend with silent error handling
       const loadNorms = async () => {
@@ -435,7 +271,9 @@ export default function UGCNlp({ applications, appId }) {
               return;
             }
           }
-        } catch (e) {}
+        } catch {
+          // Ignore offline AI service error
+        }
 
         try {
           const springResp = await fetch(`/api/v1/nlp/norms/active/application/${currentId}`);
@@ -445,7 +283,9 @@ export default function UGCNlp({ applications, appId }) {
               setActiveNormDoc(springData);
             }
           }
-        } catch (e) {}
+        } catch {
+          // Ignore offline Spring NLP service error
+        }
       };
 
       loadNorms();
@@ -523,10 +363,14 @@ export default function UGCNlp({ applications, appId }) {
                 }),
               }).catch(() => {});
             });
-          } catch (e) {}
+          } catch {
+    // Ignore storage/sync error
+  }
         }
       }
-    } catch (err) {}
+    } catch {
+      // Ignore norm upload error when backend is offline
+    }
 
     setActiveNormDoc((prev) => ({
       ...prev,
@@ -537,58 +381,6 @@ export default function UGCNlp({ applications, appId }) {
     setNormUploadMessage(`Successfully parsed Custom Regulatory Norm Document "${file.name}"! AI rule engine benchmarks updated.`);
     setTimeout(() => setNormUploadMessage(""), 5000);
     e.target.value = "";
-  };
-
-  // Add selected file to batch queue
-  const handleFileAdd = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const hash = await computeFileHash(file);
-    const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
-
-    const newFileItem = {
-      id: `doc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      fileObj: file,
-      name: file.name,
-      size: `${sizeMb} MB`,
-      type: file.type || "Document",
-      hash: hash,
-      uploadedAt: new Date().toLocaleTimeString(),
-    };
-
-    setFileBatch((prev) => [...prev, newFileItem]);
-    e.target.value = "";
-  };
-
-  const handleRemoveFromBatch = (id) => {
-    setFileBatch((prev) => prev.filter((f) => f.id !== id));
-  };
-
-  const handleRunBatchAnalysis = () => {
-    if (fileBatch.length === 0) return;
-
-    setScanState("scanning");
-    let p = 0;
-    const iv = setInterval(() => {
-      p += Math.random() * 8 + 4;
-      if (p >= 100) {
-        p = 100;
-        clearInterval(iv);
-
-        try {
-          const formData = new FormData();
-          formData.append("file", fileBatch[0].fileObj);
-          nlpApi.extractParameters(formData).catch(() => {});
-        } catch (e) {}
-
-        const customParams = generateDynamicParamsForFileBatch(fileBatch, activeNormDoc);
-        setUploadedFileReport(customParams);
-        setScanState("done");
-      }
-      setProgress(Math.min(p, 100));
-      setScanned(Math.floor((Math.min(p, 100) / 100) * 7));
-    }, 120);
   };
 
   if (selectedApp) {
@@ -622,33 +414,8 @@ export default function UGCNlp({ applications, appId }) {
                 The applicant institution (<strong>{selectedApp.name}</strong>) has not uploaded any annexures (Faculty Register, Land Title Deed, Fire Safety NOC, Financial Audit, etc.) into the Document Vault yet.
               </p>
               <p className="text-xs text-amber-800 font-semibold mt-1">
-                NLP parameter extraction and AI verification scores will automatically generate as soon as documents are uploaded.
+                NLP parameter extraction and AI verification scores will automatically generate once the institution uploads its annexures in the Document Vault.
               </p>
-            </div>
-
-            <div className="pt-3 border-t border-amber-200/60 flex items-center justify-center gap-3">
-              <label className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs px-5 py-2.5 rounded-xl shadow-xs cursor-pointer inline-flex items-center gap-2 transition-all">
-                <Upload size={14} /> Upload Annexure Document for {selectedApp.id}
-                <input
-                  type="file"
-                  accept=".pdf,.docx,.doc,.txt"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      saveAppUploadedDoc(selectedApp.id, file);
-                      saveOrUpdateAppAnalysisReport(selectedApp.id, {
-                        institutionName: selectedApp.name,
-                        nlpScore: 92,
-                        mlProb: 88,
-                        status: "Re-evaluated (AI Verified)",
-                        documentCount: 1,
-                      });
-                      setLiveParams(generateDynamicParamsForFileBatch([{ name: file.name, size: file.size, fileObj: file }], activeNormDoc));
-                    }
-                  }}
-                />
-              </label>
             </div>
           </div>
         </div>
@@ -790,24 +557,12 @@ export default function UGCNlp({ applications, appId }) {
     );
   }
 
-  const activeReport = uploadedFileReport || (selectedApp ? buildAppReport(selectedApp) : getNlpParametersForApp("APP-2024-0891", "Rajiv Gandhi Institute of Technology", "Engineering"));
-  const mismatches = activeReport.filter((p) => isMismatchStatus(p.status)).length;
-  const uncertain = activeReport.filter((p) => isUncertainStatus(p.status)).length;
-  const passes = activeReport.filter((p) => isPassStatus(p.status)).length;
-
   return (
     <div className="p-6 min-h-full space-y-5">
       <PageHeader
         title="NLP Multi-Document Analysis"
-        subtitle="Upload custom Regulatory Norm PDF/TXT documents, list institution annexures, and cross-reference parameters against explicit norm benchmarks."
-      >
-        <button
-          onClick={handleTrainAiModel}
-          className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-sm flex items-center gap-2 transition-all cursor-pointer"
-        >
-          <Sparkles size={15} /> Train AI NLP Model Engine
-        </button>
-      </PageHeader>
+        subtitle="Upload custom Regulatory Norm PDF/TXT documents and review submitted institution applications against explicit norm benchmarks."
+      />
 
       {/* Custom Regulatory Norm PDF Upload Card */}
       <div className="bg-slate-900 border border-slate-800 text-white rounded-2xl p-5 shadow-md flex flex-wrap items-center justify-between gap-4">
@@ -850,97 +605,8 @@ export default function UGCNlp({ applications, appId }) {
         </div>
       )}
 
-      {scanState === "idle" && (
-        <div className="space-y-5">
-          {/* File Picker Box */}
-          <div
-            className="border-2 border-dashed border-emerald-300 hover:border-emerald-500 bg-emerald-50/30 rounded-2xl p-7 text-center cursor-pointer transition-all group shadow-sm"
-            onClick={() => fRef.current?.click()}
-          >
-            <input
-              ref={fRef}
-              type="file"
-              accept=".pdf,.docx,.doc,.txt"
-              className="hidden"
-              onChange={handleFileAdd}
-            />
-            <div className="w-12 h-12 bg-emerald-100 rounded-2xl flex items-center justify-center mx-auto mb-2 group-hover:bg-emerald-200 transition-all">
-              <Upload size={22} className="text-emerald-700" />
-            </div>
-            <h3 className="text-sm font-bold text-slate-900 mb-1">
-              Select Institution Document to Add to Batch
-            </h3>
-            <p className="text-xs text-slate-500 mb-3">
-              Upload PDF, DOCX, or text annexures one at a time · List items and run cross-reference AI analysis
-            </p>
-            <span className="inline-flex items-center gap-1.5 bg-emerald-700 text-white font-bold text-xs px-4 py-2 rounded-xl shadow-sm hover:bg-emerald-800 transition-colors">
-              <Plus size={14} /> Add Institution Document File
-            </span>
-          </div>
-
-          {/* Uploaded Batch Queue List */}
-          {fileBatch.length > 0 && (
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-sm animate-in fade-in duration-200">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <Layers size={18} className="text-emerald-700" />
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Uploaded Batch Queue ({fileBatch.length} Document{fileBatch.length > 1 ? "s" : ""})
-                  </h3>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => fRef.current?.click()}
-                    className="text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus size={13} /> Add Another File
-                  </button>
-
-                  <button
-                    onClick={handleRunBatchAnalysis}
-                    className="text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 px-4 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm cursor-pointer"
-                  >
-                    <Sparkles size={13} /> Cross-Reference vs Norms PDF
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                {fileBatch.map((doc, index) => (
-                  <div
-                    key={doc.id}
-                    className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 font-bold flex items-center justify-center shrink-0">
-                        {index + 1}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="font-bold text-slate-900 truncate flex items-center gap-1.5">
-                          <FileText size={13} className="text-emerald-700 shrink-0" />
-                          {doc.name}
-                        </p>
-                        <p className="text-[11px] text-slate-500 font-mono truncate">
-                          Size: {doc.size} · Uploaded: {doc.uploadedAt} · SHA-256: {doc.hash.slice(0, 20)}...
-                        </p>
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={() => handleRemoveFromBatch(doc.id)}
-                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                      title="Remove document from batch"
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Applications awaiting review table - Recently Submitted / Updated on TOP */}
+      <div className="space-y-5">
+        {/* Applications awaiting review table - Recently Submitted / Updated on TOP */}
           <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
               <div>
@@ -979,7 +645,9 @@ export default function UGCNlp({ applications, appId }) {
                       const savedDeclined = localStorage.getItem("ugc_declined_app_ids");
                       const declinedIds = savedDeclined ? JSON.parse(savedDeclined) : [];
                       if (declinedIds.includes(app.id)) return false;
-                    } catch (e) {}
+                    } catch {
+    // Ignore storage/sync error
+  }
                     const status = (app.status || "").toLowerCase();
                     if (status === "draft" || status.includes("draft")) return false;
                     return !status.includes("rejected") && !status.includes("declined");
@@ -1009,7 +677,9 @@ export default function UGCNlp({ applications, appId }) {
                           else realNlpScore = Math.min(98, Math.round((uploaded / (parsed.length || 8)) * 95));
                         }
                       }
-                    } catch (e) {}
+                    } catch {
+    // Ignore storage/sync error
+  }
 
                     if (realNlpScore === undefined || realNlpScore === null) {
                       realNlpScore = app.status === "New" ? 0 : (app.status?.includes("Re-evaluated") ? 92 : 0);
@@ -1080,198 +750,6 @@ export default function UGCNlp({ applications, appId }) {
             </table>
           </div>
         </div>
-      )}
-
-      {scanState === "scanning" && (
-        <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-8 space-y-6">
-          <div className="flex items-center gap-4">
-            <div className="w-10 h-10 rounded-full border-[3px] border-emerald-600 border-t-transparent animate-spin shrink-0" />
-            <div>
-              <h3 className="text-base font-bold text-slate-900">
-                AI Cross-Referencing ({fileBatch.length} Files) vs Norm Document: <span className="font-mono text-emerald-700">{activeNormDoc.filename}</span>
-              </h3>
-              <p className="text-xs text-slate-500">
-                Checking institution parameters against extracted regulatory norms...
-              </p>
-            </div>
-          </div>
-          <div className="space-y-2">
-            <div className="flex justify-between text-xs font-semibold">
-              <span className="text-slate-600">Parameters Extractions Scanned</span>
-              <span className="font-mono">{scanned} / 7 verified</span>
-            </div>
-            <div className="h-3 bg-slate-100 rounded-full overflow-hidden">
-              <div className="h-full bg-emerald-600 rounded-full transition-all" style={{ width: `${progress}%` }} />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {scanState === "done" && (
-        <div className="space-y-5">
-          {/* Header Summary for Multi-Document Batch */}
-          <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
-                <Layers size={20} />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  Consolidated AI Report Cross-Referenced against Norm Document: <span className="font-mono text-emerald-800 font-bold">{activeNormDoc.filename}</span>
-                </h3>
-                <p className="text-xs text-slate-600 font-mono">
-                  Institution Batch: {fileBatch.length > 0 ? fileBatch.map((f) => f.name).join(" · ") : "Uploaded Documents"}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() =>
-                  downloadPdfReport({
-                    title: `Consolidated NLP Report (Checked vs Norms Document: ${activeNormDoc.filename})`,
-                    subtitle: `Uploaded Files: ${fileBatch.map((f) => f.name).join(", ")}`,
-                    filename: `Consolidated_NLP_Report.pdf`,
-                    metrics: [
-                      { label: "Passed Verification", val: `${passes}`, desc: "Compliant Parameters" },
-                      { label: "Discrepancies Flagged", val: `${mismatches}`, desc: "Requires Officer Review" },
-                      { label: "Uncertain Extras", val: `${uncertain}`, desc: "Additional Audit Needed" },
-                    ],
-                    sections: [
-                      {
-                        title: "1. Baseline Regulatory Norms Document",
-                        content: `Norms Document: ${activeNormDoc.filename}\nExtracted Standards: Faculty Ratio <= 1:${activeNormDoc.facultyRatioMax}, Built-up Area >= ${activeNormDoc.builtUpAreaMin} Sq Mtrs, Corpus Fund >= ₹${activeNormDoc.corpusFundMin} Cr.`,
-                      },
-                      {
-                        title: "2. Uploaded Batch Documents",
-                        content: fileBatch
-                          .map((f, i) => `${i + 1}. ${f.name} (${f.size}) - SHA-256: ${f.hash}`)
-                          .join("\n"),
-                      },
-                      {
-                        title: "3. Consolidated Parameter Findings",
-                        content: activeReport
-                          .map((r) => `• ${r.param}: Declared "${r.declared}" vs Verified "${r.verified}" [${r.status}] (Source: ${r.sourceDoc})`)
-                          .join("\n"),
-                      },
-                    ],
-                  })
-                }
-                className="text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 px-3.5 py-2 rounded-lg flex items-center gap-1.5 shadow-sm cursor-pointer"
-              >
-                <Download size={14} /> Download Final PDF Report
-              </button>
-
-              <button
-                onClick={() => {
-                  setScanState("idle");
-                  setFileBatch([]);
-                  setUploadedFileReport(null);
-                }}
-                className="text-xs font-semibold text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 px-3 py-2 rounded-lg flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw size={13} /> Analyze New Batch
-              </button>
-            </div>
-          </div>
-
-          <SummaryCards passes={passes} mismatches={mismatches} uncertain={uncertain} />
-
-          {mismatches > 0 && (
-            <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-start gap-3">
-              <AlertTriangle size={15} className="text-red-600 mt-0.5 shrink-0" />
-              <div>
-                <p className="text-sm font-bold text-red-800">
-                  Discrepancies Flagged vs Norm Document ({activeNormDoc.filename}): {mismatches} parameter mismatch(es) detected requiring UGC officer action.
-                </p>
-              </div>
-            </div>
-          )}
-
-          <ParamTable rows={activeReport} />
-        </div>
-      )}
-
-      <DocumentPreviewModal
-        previewModalDoc={previewModalDoc}
-        setPreviewModalDoc={setPreviewModalDoc}
-        selectedApp={selectedApp}
-        activeReport={activeReport}
-      />
-
-      {/* AI Model Retraining Modal */}
-      {showTrainModal && (
-        <div className="fixed inset-0 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
-          <div className="bg-slate-900 border border-slate-700 text-white rounded-2xl p-6 max-w-xl w-full shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center font-bold">
-                  <Sparkles size={18} />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">AI NLP Model Retraining Engine</h3>
-                  <p className="text-xs text-slate-400 font-mono">Model: BERT-v4.2-Multi-Annexure-Extractor</p>
-                </div>
-              </div>
-              {!isTraining && (
-                <button
-                  onClick={() => setShowTrainModal(false)}
-                  className="text-slate-400 hover:text-white p-1 rounded-lg transition-colors cursor-pointer"
-                >
-                  <X size={18} />
-                </button>
-              )}
-            </div>
-
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs font-mono font-bold">
-                <span className="text-emerald-400">Epoch {trainingEpoch}/5 {isTraining ? "(Training in progress...)" : "(Complete)"}</span>
-                <span className="text-slate-300">Accuracy: {modelAccuracy}%</span>
-              </div>
-              <div className="w-full bg-slate-800 rounded-full h-3 overflow-hidden border border-slate-700">
-                <div
-                  className="bg-emerald-500 h-full transition-all duration-500 rounded-full"
-                  style={{ width: `${(trainingEpoch / 5) * 100}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-[11px] space-y-1.5 max-h-48 overflow-y-auto">
-              {trainingLogs.map((log, idx) => (
-                <div
-                  key={idx}
-                  className={`${
-                    log.includes("Epoch 5") || log.includes("✨")
-                      ? "text-emerald-400 font-bold"
-                      : log.includes("Epoch")
-                      ? "text-sky-300"
-                      : "text-slate-400"
-                  }`}
-                >
-                  {log}
-                </div>
-              ))}
-            </div>
-
-            <div className="flex items-center justify-between pt-3 border-t border-slate-800">
-              <span className="text-[11px] text-slate-400 font-mono">
-                Dataset: 1,420 UGC & AICTE Regulatory Handbooks
-              </span>
-              <button
-                disabled={isTraining}
-                onClick={() => setShowTrainModal(false)}
-                className={`text-xs font-bold px-5 py-2 rounded-xl transition-all ${
-                  isTraining
-                    ? "bg-slate-800 text-slate-500 cursor-not-allowed"
-                    : "bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md cursor-pointer"
-                }`}
-              >
-                {isTraining ? "Training AI Model..." : "Done & Apply Trained Model"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -69,7 +69,7 @@ export default function AiAssistantModal() {
         documentTextContent: documentText || "Sample annexure text for AI forensic scan.",
       });
       setInspectResult(res);
-    } catch (err) {
+    } catch {
       // Fallback demo response if backend AI service is offline
       setInspectResult({
         id: "INSP-" + Math.floor(Math.random() * 9000 + 1000),
@@ -102,7 +102,7 @@ export default function AiAssistantModal() {
     try {
       const res = await aiApi.generateReport(reportAppId);
       setReportResult(res);
-    } catch (err) {
+    } catch {
       // Fallback demo AI Report
       setReportResult({
         id: "AI-REP-2024-" + Math.floor(Math.random() * 900 + 100),

@@ -1,0 +1,296 @@
+version: '3.8'
+
+services:
+  # ============================================================================
+  # DATABASES & CORE INFRASTRUCTURE
+  # ============================================================================
+  mysql:
+    image: mysql:8.0
+    container_name: ugc-mysql
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: ugc_auth_db
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - ugc-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mongodb:
+    image: mongo:6.0
+    container_name: ugc-mongodb
+    restart: always
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: root
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - ugc-network
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================================
+  # SPRING CLOUD INFRASTRUCTURE & API GATEWAY
+  # ============================================================================
+  eureka-server:
+    build:
+      context: ./microservices
+      dockerfile: discovery-service/Dockerfile
+    image: ugc/eureka-server:latest
+    container_name: ugc-eureka-server
+    restart: always
+    ports:
+      - "8761:8761"
+    environment:
+      - SPRING_PROFILES_ACTIVE=docker
+      - EUREKA_HOSTNAME=eureka-server
+    networks:
+      - ugc-network
+
+  api-gateway:
+    build:
+      context: ./microservices
+      dockerfile: api-gateway/Dockerfile
+    image: ugc/api-gateway:latest
+    container_name: ugc-api-gateway
+    restart: always
+    ports:
+      - "8090:8090"
+    environment:
+      - EUREKA_URI=http://eureka-server:8761/eureka/
+      - PYTHON_AI_URI=http://python-ai-service:5000
+      - JWT_SECRET=ugc_compliance_platform_secret_jwt_key_2025
+    depends_on:
+      - eureka-server
+    networks:
+      - ugc-network
+
+  # ============================================================================
+  # DOMAIN MICROSERVICES (SPRING BOOT)
+  # ============================================================================
+  auth-service:
+    build:
+      context: ./microservices
+      dockerfile: auth-service/Dockerfile
+    image: ugc/auth-service:latest
+    container_name: ugc-auth-service
+    restart: always
+    ports:
+      - "8086:8086"
+    environment:
+      - DB_URL=jdbc:mysql://mysql:3306/ugc_auth_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true
+      - DB_USERNAME=root
+      - DB_PASSWORD=root
+      - JWT_SECRET=ugc_compliance_platform_secret_jwt_key_2025
+      - EUREKA_URI=http://eureka-server:8761/eureka/
+    depends_on:
+      mysql:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks:
+      - ugc-network
+
+  application-service:
+    build:
+      context: ./microservices
+      dockerfile: application-service/Dockerfile
+    image: ugc/application-service:latest
+    container_name: ugc-application-service
+    restart: always
+    ports:
+      - "8081:8081"
+    environment:
+      - MONGO_URI=mongodb://root:root@mongodb:27017/ugc_application_db?authSource=admin
+      - EUREKA_URI=http://eureka-server:8761/eureka/
+      - AI_SERVICE_URL=http://python-ai-service:5000
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks:
+      - ugc-network
+
+  nlp-service:
+    build:
+      context: ./microservices
+      dockerfile: nlp-service/Dockerfile
+    image: ugc/nlp-service:latest
+    container_name: ugc-nlp-service
+    restart: always
+    ports:
+      - "8082:8082"
+    environment:
+      - MONGO_URI=mongodb://root:root@mongodb:27017/ugc_nlp_db?authSource=admin
+      - EUREKA_URI=http://eureka-server:8761/eureka/
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks:
+      - ugc-network
+
+  anomaly-service:
+    build:
+      context: ./microservices
+      dockerfile: anomaly-service/Dockerfile
+    image: ugc/anomaly-service:latest
+    container_name: ugc-anomaly-service
+    restart: always
+    ports:
+      - "8083:8083"
+    environment:
+      - MONGO_URI=mongodb://root:root@mongodb:27017/ugc_anomaly_db?authSource=admin
+      - EUREKA_URI=http://eureka-server:8761/eureka/
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks:
+      - ugc-network
+
+  analytics-service:
+    build:
+      context: ./microservices
+      dockerfile: analytics-service/Dockerfile
+    image: ugc/analytics-service:latest
+    container_name: ugc-analytics-service
+    restart: always
+    ports:
+      - "8084:8084"
+    environment:
+      - MONGO_URI=mongodb://root:root@mongodb:27017/ugc_analytics_db?authSource=admin
+      - EUREKA_URI=http://eureka-server:8761/eureka/
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks:
+      - ugc-network
+
+  notification-service:
+    build:
+      context: ./microservices
+      dockerfile: notification-service/Dockerfile
+    image: ugc/notification-service:latest
+    container_name: ugc-notification-service
+    restart: always
+    ports:
+      - "8085:8085"
+    environment:
+      - MONGO_URI=mongodb://root:root@mongodb:27017/ugc_notification_db?authSource=admin
+      - EUREKA_URI=http://eureka-server:8761/eureka/
+      - MAIL_USERNAME=rgnanasri23@gmail.com
+      - MAIL_PASSWORD=upbjffxvcgtemdhh
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks:
+      - ugc-network
+
+  ml-service:
+    build:
+      context: ./microservices
+      dockerfile: ml-service/Dockerfile
+    image: ugc/ml-service:latest
+    container_name: ugc-ml-service
+    restart: always
+    ports:
+      - "8087:8087"
+    environment:
+      - MONGO_URI=mongodb://root:root@mongodb:27017/ugc_ml_db?authSource=admin
+      - EUREKA_URI=http://eureka-server:8761/eureka/
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks:
+      - ugc-network
+
+  ai-service:
+    build:
+      context: ./microservices
+      dockerfile: ai-service/Dockerfile
+    image: ugc/ai-java-service:latest
+    container_name: ugc-ai-java-service
+    restart: always
+    ports:
+      - "8088:8088"
+    environment:
+      - MONGO_URI=mongodb://root:root@mongodb:27017/ugc_ai_db?authSource=admin
+      - EUREKA_URI=http://eureka-server:8761/eureka/
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks:
+      - ugc-network
+
+  # ============================================================================
+  # PYTHON AI & ML MICROSERVICE ENGINE (DISTILBERT + XGBOOST)
+  # ============================================================================
+  python-ai-service:
+    build:
+      context: ./microservices/python-ai-service
+      dockerfile: Dockerfile
+    image: ugc/ai-service:latest
+    container_name: ugc-ai-service
+    restart: always
+    ports:
+      - "5000:5000"
+      - "8000:8000"
+    environment:
+      - PORT=5000
+      - NER_MODEL_PATH=/app/models/distilbert_ugc_ner_v4
+      - AI_SERVICE_API_KEY=sk-ugc-aicte-live-ai-model-key-2025
+      - SPRING_NLP_SERVICE_URL=http://nlp-service:8082
+      - SPRING_APP_SERVICE_URL=http://application-service:8081
+    networks:
+      - ugc-network
+
+  # ============================================================================
+  # REACT FRONTEND WEB PORTAL (NGINX)
+  # ============================================================================
+  react-frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ugc/react-frontend:latest
+    container_name: ugc-react-frontend
+    restart: always
+    ports:
+      - "5174:80"
+      - "80:80"
+    depends_on:
+      - api-gateway
+    networks:
+      - ugc-network
+
+networks:
+  ugc-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  mongo_data:

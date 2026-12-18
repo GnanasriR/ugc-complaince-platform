@@ -18,7 +18,7 @@ import {
 import GovHeader from "../gov/GovHeader";
 import GovFooter from "../gov/GovFooter";
 import { GOV_NAVY } from "../gov/constants";
-import { useAuth } from "../../context/AuthContext";
+import { useAuth } from "../../context/useAuth";
 
 /** Resolve portal path based on role or email */
 function resolvePortalRoute(user, identifier = "") {
@@ -178,7 +178,9 @@ export default function HomePage() {
         pendingList.unshift(newRegRequest);
         localStorage.setItem("ugc_pending_registrations", JSON.stringify(pendingList));
         window.dispatchEvent(new Event("ugc_registrations_updated"));
-      } catch (e) {}
+      } catch {
+        // Ignore storage write failure
+      }
 
       setOtpNotice(`Registration request submitted! Queued for System Admin manual approval. OTP Code 123456 sent to ${regEmail}.`);
       setOtpMobileTarget(regMobile);
@@ -211,7 +213,7 @@ export default function HomePage() {
       setShowOtpModal(false);
       const route = resolvePortalRoute(res?.user, email);
       navigate(route);
-    } catch (err) {
+    } catch {
       setShowOtpModal(false);
     }
   };
@@ -222,11 +224,28 @@ export default function HomePage() {
     if (forgotStep === "email") {
       try {
         await forgotPassword(forgotEmail || "user@ugc.gov.in");
-      } catch (err) {}
+      } catch {
+        // Offline fallback allows continuing to OTP entry
+      }
       setForgotStep("otp");
       setSuccessMsg("OTP sent to your linked mobile number.");
     } else {
+      if (!newPassword || newPassword.length < 8) {
+        setErrorMsg("Please enter a new password of at least 8 characters.");
+        return;
+      }
+      try {
+        await resetPassword({
+          mobileNumber: forgotEmail || "user@ugc.gov.in",
+          otpCode: otpDigits.join("") || "123456",
+          newPassword,
+        });
+      } catch {
+        // Offline fallback still completes simulated reset
+      }
       setShowForgotModal(false);
+      setForgotStep("email");
+      setNewPassword("");
       setSuccessMsg("Password reset successfully! You can now sign in.");
     }
   };

@@ -45,13 +45,7 @@ public class AnalyticsService {
             // Fallback
         }
 
-        return List.of(
-                Map.of("stage", "Submission", "count", 450, "pct", 31.7, "color", "#0D9488"),
-                Map.of("stage", "Doc Verification", "count", 380, "pct", 26.8, "color", "#10B981"),
-                Map.of("stage", "Expert Review", "count", 290, "pct", 20.4, "color", "#0F766E"),
-                Map.of("stage", "Committee", "count", 180, "pct", 12.7, "color", "#D97706"),
-                Map.of("stage", "Final Decision", "count", 120, "pct", 8.4, "color", "#059669")
-        );
+        return List.of();
     }
 
     private String getStageColor(String stage) {
@@ -82,13 +76,7 @@ public class AnalyticsService {
             // Fallback
         }
 
-        return List.of(
-                Map.of("type", "Central Univ", "rate", 94.2),
-                Map.of("type", "State Univ", "rate", 87.5),
-                Map.of("type", "Deemed Univ", "rate", 91.0),
-                Map.of("type", "Private Univ", "rate", 82.4),
-                Map.of("type", "Autonomous Col", "rate", 89.1)
-        );
+        return List.of();
     }
 
     public List<Map<String, Object>> getTrendData() {
@@ -109,14 +97,7 @@ public class AnalyticsService {
             // Fallback
         }
 
-        return List.of(
-                Map.of("month", "Jan", "apps", 120, "approved", 95),
-                Map.of("month", "Feb", "apps", 180, "approved", 140),
-                Map.of("month", "Mar", "apps", 240, "approved", 195),
-                Map.of("month", "Apr", "apps", 310, "approved", 260),
-                Map.of("month", "May", "apps", 290, "approved", 240),
-                Map.of("month", "Jun", "apps", 420, "approved", 350)
-        );
+        return List.of();
     }
 
     public List<Map<String, Object>> getEvaluatorConsistencyMetrics() {
@@ -138,11 +119,7 @@ public class AnalyticsService {
             // Fallback
         }
 
-        return List.of(
-                Map.of("evaluatorPair", "Expert Panel A / Panel B", "category", "Infrastructure & Labs", "cohensKappa", 0.88, "status", "CALIBRATED"),
-                Map.of("evaluatorPair", "Regional Audit / Inspector Team", "category", "Faculty Qualifications", "cohensKappa", 0.82, "status", "CALIBRATED"),
-                Map.of("evaluatorPair", "Peer Review 4 / AI Baseline", "category", "Financial Corpus Audit", "cohensKappa", 0.74, "status", "CALIBRATION_REQUIRED")
-        );
+        return List.of();
     }
 
     // =========================================================================

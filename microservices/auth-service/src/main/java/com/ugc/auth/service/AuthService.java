@@ -254,6 +254,7 @@ public class AuthService {
 
     public Map<String, Object> resetPassword(ResetPasswordRequest request) {
         UserEntity user = userRepository.findByMobileNumber(request.getMobileNumber())
+                .or(() -> userRepository.findByEmail(request.getMobileNumber().trim().toLowerCase()))
                 .orElseThrow(() -> new IllegalArgumentException("User not found"));
         user.setPassword(passwordEncoder.encode(request.getNewPassword()));
         userRepository.save(user);

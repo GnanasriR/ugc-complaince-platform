@@ -1,92 +1,67 @@
 import { useState, useEffect } from "react";
 import {
   AlertCircle,
-  Brain,
   Building2,
   Sliders,
   ChevronRight,
   Sparkles,
-  FileText,
-  CheckCircle2,
-  Clock,
-  ShieldCheck,
   Printer,
   Download,
+  PlusCircle,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { mlApi, aiApi } from "../../services/api";
+import { useAuth } from "../../context/useAuth";
+import { getUserApplications } from "../../utils/institutionStore";
 import PageHeader from "../shared/PageHeader";
 import { downloadPdfReport } from "../../utils/downloadPdf";
 import { addNotification } from "../../utils/notifications";
 
-const DEFAULT_DEMO_APPS = [
-  {
-    id: "UGC-2025-14811",
-    name: "Faculty of Engineering & Technology",
-    type: "Engineering",
-    cycle: "2025–26",
-    status: "Under Review",
-    defaultFaculty: 85,
-    defaultInfra: 78,
-  },
-  {
-    id: "UGC-2025-79087",
-    name: "Department of Pharmaceutical Sciences",
-    type: "Pharmacy",
-    cycle: "2025–26",
-    status: "New",
-    defaultFaculty: 42,
-    defaultInfra: 55,
-  },
-  {
-    id: "APP-2024-0891",
-    name: "Rajiv Gandhi Institute of Technology",
-    type: "Engineering",
-    cycle: "2024–25",
-    status: "Document Verification",
-    defaultFaculty: 92,
-    defaultInfra: 88,
-  },
-  {
-    id: "APP-2024-0892",
-    name: "St. Xavier College of Science",
-    type: "Basic Sciences",
-    cycle: "2024–25",
-    status: "Flagged",
-    defaultFaculty: 38,
-    defaultInfra: 45,
-  },
-];
+function readVaultDocsForApp(appId) {
+  if (!appId) return { uploaded: [], score: 0 };
+  try {
+    const savedPerApp = localStorage.getItem(`ugc_vault_items_${appId}`);
+    if (savedPerApp) {
+      const parsed = JSON.parse(savedPerApp);
+      if (Array.isArray(parsed)) {
+        const uploaded = parsed.filter((d) => d.done);
+        return {
+          uploaded,
+          score: Math.round((uploaded.length / (parsed.length || 8)) * 100),
+        };
+      }
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  return { uploaded: [], score: 0 };
+}
 
 export default function InstSelfAssessment({ myApplications = [] }) {
   const navigate = useNavigate();
-  const allApps = myApplications.length > 0 ? myApplications : DEFAULT_DEMO_APPS;
-  const [selectedAppId, setSelectedAppId] = useState(() => allApps[0]?.id || DEFAULT_DEMO_APPS[0].id);
+  const { user } = useAuth();
+  const [userApps, setUserApps] = useState(() => getUserApplications(user, myApplications));
+  const allApps = userApps.length > 0 ? userApps : myApplications;
+  const [selectedAppId, setSelectedAppId] = useState(() => allApps[0]?.id || "");
 
-  // Synchronize selection if allApps changes
   useEffect(() => {
-    if (allApps.length > 0 && !allApps.some((a) => a.id === selectedAppId)) {
-      setSelectedAppId(allApps[0].id);
-    }
-  }, [allApps, selectedAppId]);
+    const syncApps = () => {
+      setUserApps(getUserApplications(user, myApplications));
+    };
+    syncApps();
+    window.addEventListener("storage", syncApps);
+    window.addEventListener("ugc_application_promoted", syncApps);
+    return () => {
+      window.removeEventListener("storage", syncApps);
+      window.removeEventListener("ugc_application_promoted", syncApps);
+    };
+  }, [user, myApplications]);
 
   // Unique per-application metrics map state
   const [metricsMap, setMetricsMap] = useState(() => {
     const map = {};
     allApps.forEach((app, idx) => {
-      let docScore = 0;
-      try {
-        const savedPerApp = localStorage.getItem(`ugc_vault_items_${app.id}`);
-        if (savedPerApp) {
-          const parsed = JSON.parse(savedPerApp);
-          if (Array.isArray(parsed)) {
-            const uploaded = parsed.filter((d) => d.done);
-            docScore = Math.round((uploaded.length / (parsed.length || 8)) * 100);
-          }
-        }
-      } catch (e) {}
-
-      // Unique default baseline values per application
+      const { score: docScore } = readVaultDocsForApp(app.id);
       const defaultFaculty = app.facultyRatio ?? app.defaultFaculty ?? (85 - (idx * 18) % 45);
       const defaultInfra = app.infraScore ?? app.defaultInfra ?? (78 - (idx * 15) % 40);
 
@@ -103,89 +78,61 @@ export default function InstSelfAssessment({ myApplications = [] }) {
   const [aiReportMap, setAiReportMap] = useState({});
   const [loadingReport, setLoadingReport] = useState(false);
 
-  // Active app object
-  const activeApp = allApps.find((a) => a.id === selectedAppId) || allApps[0];
+  // Active app object (strictly from the logged-in user's applications)
+  const activeApp = allApps.find((a) => a.id === selectedAppId) || allApps[0] || null;
+  const currentVault = activeApp ? readVaultDocsForApp(activeApp.id) : { uploaded: [], score: 0 };
+  const vaultDocs = currentVault.uploaded;
 
   // Active metrics for selected application
-  const activeMetrics = metricsMap[activeApp.id] || {
-    facultyRatio: activeApp.defaultFaculty || 60,
-    infraScore: activeApp.defaultInfra || 60,
-    docCompleteness: 0,
-  };
-
-  // Sync document vault items specifically for activeApp (STRICT isolation - no fallback leaks!)
-  const [vaultDocs, setVaultDocs] = useState([]);
-
-  useEffect(() => {
-    const currentId = activeApp?.id || selectedAppId;
-    try {
-      const savedPerApp = localStorage.getItem(`ugc_vault_items_${currentId}`);
-      if (savedPerApp) {
-        const parsed = JSON.parse(savedPerApp);
-        if (Array.isArray(parsed)) {
-          const uploaded = parsed.filter((d) => d.done);
-          setVaultDocs(uploaded);
-          const score = Math.round((uploaded.length / (parsed.length || 8)) * 100);
-
-          setMetricsMap((prev) => ({
-            ...prev,
-            [currentId]: {
-              ...(prev[currentId] || { facultyRatio: activeApp.defaultFaculty || 60, infraScore: activeApp.defaultInfra || 60 }),
-              docCompleteness: score,
-            },
-          }));
-          return;
-        }
+  const activeMetrics = activeApp
+    ? metricsMap[activeApp.id] || {
+        facultyRatio: activeApp.facultyRatio ?? activeApp.defaultFaculty ?? 60,
+        infraScore: activeApp.infraScore ?? activeApp.defaultInfra ?? 60,
+        docCompleteness: currentVault.score,
       }
-    } catch (e) {}
-
-    // If no vault items exist specifically for this application, docCompleteness = 0%
-    setVaultDocs([]);
-    setMetricsMap((prev) => ({
-      ...prev,
-      [currentId]: {
-        ...(prev[currentId] || { facultyRatio: activeApp.defaultFaculty || 60, infraScore: activeApp.defaultInfra || 60 }),
-        docCompleteness: 0,
-      },
-    }));
-  }, [activeApp?.id, selectedAppId]);
+    : { facultyRatio: 0, infraScore: 0, docCompleteness: 0 };
 
   const updateActiveMetric = (key, val) => {
+    if (!activeApp) return;
     setMetricsMap((prev) => ({
       ...prev,
       [activeApp.id]: {
-        ...(prev[activeApp.id] || { facultyRatio: 60, infraScore: 60, docCompleteness: 0 }),
+        ...(prev[activeApp.id] || { facultyRatio: 60, infraScore: 60, docCompleteness: currentVault.score }),
         [key]: val,
       },
     }));
   };
 
-  // Trigger ML Pre-check API for current active app
+  // Trigger ML Pre-check API for current active app (debounced to avoid burst calls)
   useEffect(() => {
     if (!activeApp?.id) return;
 
-    mlApi
-      .runPreCheck({
-        applicationId: activeApp.id,
-        facultyRatioScore: activeMetrics.facultyRatio,
-        infrastructureScore: activeMetrics.infraScore,
-        documentCompletenessScore: activeMetrics.docCompleteness,
-      })
-      .then((res) => {
-        const prob = res?.simulatedProbability ?? res?.simulatedApprovalProbability;
-        if (prob !== undefined && prob !== null) {
+    const timer = setTimeout(() => {
+      mlApi
+        .runPreCheck({
+          applicationId: activeApp.id,
+          facultyRatioScore: activeMetrics.facultyRatio,
+          infrastructureScore: activeMetrics.infraScore,
+          documentCompletenessScore: activeMetrics.docCompleteness,
+        })
+        .then((res) => {
+          const prob = res?.simulatedProbability ?? res?.simulatedApprovalProbability;
+          if (prob !== undefined && prob !== null) {
+            setBackendProbMap((prev) => ({
+              ...prev,
+              [activeApp.id]: Math.round(prob),
+            }));
+          }
+        })
+        .catch(() => {
           setBackendProbMap((prev) => ({
             ...prev,
-            [activeApp.id]: Math.round(prob),
+            [activeApp.id]: null,
           }));
-        }
-      })
-      .catch(() => {
-        setBackendProbMap((prev) => ({
-          ...prev,
-          [activeApp.id]: null,
-        }));
-      });
+        });
+    }, 350);
+
+    return () => clearTimeout(timer);
   }, [activeApp?.id, activeMetrics.facultyRatio, activeMetrics.infraScore, activeMetrics.docCompleteness]);
 
   // Handle generating full AI Assessment Report from backend AI Model Service
@@ -245,6 +192,30 @@ export default function InstSelfAssessment({ myApplications = [] }) {
     if (m.infraScore < 50) raw -= 15;
     return Math.min(98, Math.max(10, Math.round(raw)));
   };
+
+  if (!activeApp) {
+    return (
+      <div className="p-6 space-y-6 min-h-full">
+        <PageHeader
+          title="Self-Assessment & ML Pre-Check"
+          subtitle="Simulate compliance metrics, evaluate XGBoost approval probability, and view AI document inspection results."
+        />
+        <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 text-center max-w-xl mx-auto space-y-3 shadow-sm">
+          <Building2 size={32} className="mx-auto text-slate-300" />
+          <h3 className="text-base font-bold text-slate-900">No Applications Found for Your Account</h3>
+          <p className="text-xs text-slate-500">
+            Self-Assessment evaluates only your institution&apos;s submitted applications. Create and submit an application first to run ML approval probability checks.
+          </p>
+          <button
+            onClick={() => navigate("/institution/submit")}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-4 py-2.5 rounded-xl shadow-sm cursor-pointer"
+          >
+            <PlusCircle size={14} /> Create New Application
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const currentProb = calculateProbability(activeApp.id);
   const probColor = currentProb >= 75 ? "#059669" : currentProb >= 50 ? "#D97706" : "#DC2626";

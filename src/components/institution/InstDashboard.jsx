@@ -1,172 +1,156 @@
 import { useState, useEffect } from "react";
-import { FileText, CheckCircle, AlertCircle, PlusCircle, Sparkles, FileCheck, Layers, Upload, ArrowRight, ShieldCheck, Edit3, Trash2 } from "lucide-react";
+import { FileText, CheckCircle, AlertCircle, PlusCircle, Sparkles, Layers, Upload, Edit3, Trash2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { CHECKLIST_ITEMS } from "../../data";
-import { useAuth } from "../../context/AuthContext";
+import { useAuth } from "../../context/useAuth";
+import { applicationsApi } from "../../services/api";
+import { getRequiredAnnexuresList } from "../../utils/appDocs";
+import {
+  applicationToDraft,
+  deleteUserApplicationEverywhere,
+  getAllDraftsForUser,
+  getUserApplications,
+  isDraftApplication,
+  saveUserDraft,
+  setActiveUserDraftId,
+} from "../../utils/institutionStore";
 import StatusBadge from "../shared/StatusBadge";
 
-function filterActiveApps(appList) {
-  if (!Array.isArray(appList)) return [];
-  let declinedIds = [];
+function getAppVaultItems(appId) {
   try {
-    const savedDeclined = localStorage.getItem("ugc_declined_app_ids");
-    if (savedDeclined) declinedIds = JSON.parse(savedDeclined);
-  } catch (e) {}
+    const saved = localStorage.getItem(`ugc_vault_items_${appId}`);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return getRequiredAnnexuresList();
+}
 
-  return appList.filter((app) => {
-    if (!app || !app.id) return false;
-    if (declinedIds.includes(app.id)) return false;
-    const status = (app.status || "").toLowerCase();
-    if (status.includes("rejected") || status.includes("declined")) return false;
-    return true;
-  });
+function getAppRealNlpScore(app) {
+  try {
+    const saved = localStorage.getItem(`ugc_vault_items_${app.id}`);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const uploaded = parsed.filter((d) => d.done).length;
+        if (uploaded === 0) return 0;
+        if (uploaded < 3) return Math.round((uploaded / parsed.length) * 80);
+        return Math.min(98, Math.round((uploaded / parsed.length) * 95));
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+  if (typeof app.nlpScore === "number") return app.nlpScore;
+  return 0;
 }
 
 export default function InstDashboard({ myApplications = [] }) {
   const navigate = useNavigate();
   const { user } = useAuth();
 
-  // Load active drafts saved for this institution
-  const [draftsMap, setDraftsMap] = useState(() => {
-    try {
-      const saved = localStorage.getItem("ugc_institution_drafts");
-      return saved ? JSON.parse(saved) : {};
-    } catch (e) {
-      return {};
-    }
-  });
+  const [draftsTick, setDraftsTick] = useState(0);
+  const [appsList, setAppsList] = useState(() => getUserApplications(user, myApplications));
 
-  const handleEditDraft = (draftId) => {
-    try {
-      localStorage.setItem("ugc_active_edit_draft_id", draftId);
-    } catch (e) {}
+  const handleEditDraft = (draftOrApp) => {
+    const targetObj =
+      typeof draftOrApp === "string"
+        ? allDraftsMap[draftOrApp] || { id: draftOrApp }
+        : isDraftApplication(draftOrApp) && !draftOrApp.form
+          ? applicationToDraft(draftOrApp, user)
+          : draftOrApp;
+    if (!targetObj || !targetObj.id) return;
+    if (!targetObj.fromStorageOnly) {
+      saveUserDraft(user, targetObj);
+    }
+    setActiveUserDraftId(user, targetObj.id);
     navigate("/institution/submit");
   };
 
   const handleDeleteDraft = (draftId) => {
-    try {
-      const saved = localStorage.getItem("ugc_institution_drafts");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        delete parsed[draftId];
-        localStorage.setItem("ugc_institution_drafts", JSON.stringify(parsed));
-        setDraftsMap(parsed);
-      }
-    } catch (e) {}
+    if (!draftId) return;
+    deleteUserApplicationEverywhere(user, draftId);
+    applicationsApi.delete(draftId).catch(() => {});
+    setAppsList((prev) => prev.filter((a) => a && a.id !== draftId));
+    setDraftsTick((t) => t + 1);
+  };
+
+  const handleStartNewApplication = () => {
+    setActiveUserDraftId(user, null);
+    navigate("/institution/submit");
   };
 
   useEffect(() => {
     const syncDrafts = () => {
-      try {
-        const saved = localStorage.getItem("ugc_institution_drafts");
-        if (saved) setDraftsMap(JSON.parse(saved));
-        else setDraftsMap({});
-      } catch (e) {}
+      setDraftsTick((t) => t + 1);
     };
     window.addEventListener("ugc_drafts_updated", syncDrafts);
-    return () => window.removeEventListener("ugc_drafts_updated", syncDrafts);
+    window.addEventListener("ugc_application_deleted", syncDrafts);
+    window.addEventListener("storage", syncDrafts);
+    return () => {
+      window.removeEventListener("ugc_drafts_updated", syncDrafts);
+      window.removeEventListener("ugc_application_deleted", syncDrafts);
+      window.removeEventListener("storage", syncDrafts);
+    };
   }, []);
 
-  // Dynamic Applications list loaded from localStorage
-  const [appsList, setAppsList] = useState(() => {
-    if (user?.email) {
-      try {
-        const savedMy = localStorage.getItem(`ugc_user_my_apps_${user.email}`);
-        if (savedMy) {
-          const parsed = JSON.parse(savedMy);
-          if (Array.isArray(parsed)) return filterActiveApps(parsed);
-        }
-      } catch (e) {}
-    }
-    return filterActiveApps(myApplications);
-  });
-
-  const displayApps = filterActiveApps(appsList.length > 0 ? appsList : myApplications);
-
-  // Filter out APPROVED applications (approved applications are excluded from needed annexure action lists)
-  const pendingApps = displayApps.filter((a) => a.status !== "Approved");
-  const approvedAppsCount = displayApps.filter((a) => a.status === "Approved").length;
-  const activeApp = pendingApps.length > 0 ? pendingApps[0] : (displayApps.length > 0 ? displayApps[0] : { id: "UGC-2025-14811" });
-
-  // Aggregate ALL needed/missing annexures across ALL pending applications!
-  const [neededAnnexuresList, setNeededAnnexuresList] = useState([]);
-  const [completedAnnexuresCount, setCompletedAnnexuresCount] = useState(0);
-  const [totalRequiredAnnexuresCount, setTotalRequiredAnnexuresCount] = useState(0);
-
-  const calculateNeededAnnexures = () => {
-    const neededList = [];
-    let totalCompleted = 0;
-    let totalRequired = 0;
-
-    const appsToEvaluate = pendingApps.length > 0 ? pendingApps : displayApps;
-
-    appsToEvaluate.forEach((app) => {
-      let appChecklist = CHECKLIST_ITEMS;
-      try {
-        const saved = localStorage.getItem(`ugc_vault_items_${app.id}`);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) appChecklist = parsed;
-        } else {
-          const savedGlobal = localStorage.getItem("ugc_doc_vault_items");
-          if (savedGlobal) {
-            const parsed = JSON.parse(savedGlobal);
-            if (Array.isArray(parsed) && parsed.length > 0) appChecklist = parsed;
-          }
-        }
-      } catch (e) {}
-
-      totalRequired += appChecklist.length;
-
-      appChecklist.forEach((item) => {
-        if (item.done) {
-          totalCompleted += 1;
-        } else {
-          neededList.push({
-            appId: app.id,
-            appName: app.name || "Application Filing",
-            appType: app.type || "Engineering",
-            item: item.name || item.item,
-            itemId: item.id,
-          });
-        }
-      });
-    });
-
-    setNeededAnnexuresList(neededList);
-    setCompletedAnnexuresCount(totalCompleted);
-    setTotalRequiredAnnexuresCount(totalRequired);
-  };
-
-  // Sync state across storage events and updates
   useEffect(() => {
     const handleSync = () => {
-      try {
-        if (user?.email) {
-          const savedMyApps = localStorage.getItem(`ugc_user_my_apps_${user.email}`);
-          if (savedMyApps) {
-            const parsed = JSON.parse(savedMyApps);
-            if (Array.isArray(parsed) && parsed.length > 0) setAppsList(parsed);
-          }
-        }
-      } catch (e) {}
-
-      calculateNeededAnnexures();
+      setAppsList(getUserApplications(user, myApplications));
+      setDraftsTick((t) => t + 1);
     };
 
     handleSync();
 
     window.addEventListener("storage", handleSync);
     window.addEventListener("ugc_application_promoted", handleSync);
+    window.addEventListener("ugc_application_deleted", handleSync);
     window.addEventListener("ugc_notification_added", handleSync);
 
     return () => {
       window.removeEventListener("storage", handleSync);
       window.removeEventListener("ugc_application_promoted", handleSync);
+      window.removeEventListener("ugc_application_deleted", handleSync);
       window.removeEventListener("ugc_notification_added", handleSync);
     };
-  }, [user?.email, appsList.length]);
+  }, [user, myApplications]);
 
+  const displayApps = appsList.length > 0 ? appsList : getUserApplications(user, myApplications);
+  const allDraftsMap = draftsTick >= 0 ? getAllDraftsForUser(user, displayApps) : {};
+  const pendingApps = displayApps.filter((a) => {
+    const st = (a.status || "").toLowerCase();
+    return !st.includes("approved") && !st.includes("granted") && !st.includes("rejected") && !st.includes("declined");
+  });
+  const approvedAppsCount = displayApps.filter((a) => (a.status || "").toLowerCase().includes("approved")).length;
+  const activeApp = pendingApps.length > 0 ? pendingApps[0] : (displayApps.length > 0 ? displayApps[0] : null);
+
+  // Compute annexures strictly per user's active applications
+  const neededAnnexuresList = [];
+  let completedAnnexuresCount = 0;
+  let totalRequiredAnnexuresCount = 0;
+
+  pendingApps.forEach((app) => {
+    const appChecklist = getAppVaultItems(app.id);
+    totalRequiredAnnexuresCount += appChecklist.length;
+
+    appChecklist.forEach((item) => {
+      if (item.done) {
+        completedAnnexuresCount += 1;
+      } else {
+        neededAnnexuresList.push({
+          appId: app.id,
+          appName: app.name || app.type || "Application Filing",
+          appType: app.type || "Compliance",
+          item: item.name || item.item,
+          itemId: item.id,
+        });
+      }
+    });
+  });
+
+  const draftsList = Object.values(allDraftsMap);
   const instName = user?.institutionName || "Your Institution";
   const contactName = user?.fullName || "Representative";
 
@@ -192,7 +176,7 @@ export default function InstDashboard({ myApplications = [] }) {
         </div>
       </div>
 
-      {/* Dynamic Summary Cards for Pending Applications */}
+      {/* Dynamic Summary Cards */}
       <div className="grid grid-cols-3 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 flex items-center gap-4">
           <div className="w-10 h-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center shrink-0">
@@ -201,7 +185,7 @@ export default function InstDashboard({ myApplications = [] }) {
           <div>
             <p className="text-2xl font-black text-slate-900">{displayApps.length}</p>
             <p className="text-xs text-slate-500 mt-0.5">
-              Applications Filed ({pendingApps.length} Active / {approvedAppsCount} Approved)
+              Applications Filed ({pendingApps.length} Active / {approvedAppsCount} Approved{draftsList.length > 0 ? ` / ${draftsList.length} Draft` : ""})
             </p>
           </div>
         </div>
@@ -212,7 +196,7 @@ export default function InstDashboard({ myApplications = [] }) {
           </div>
           <div>
             <p className="text-2xl font-black text-slate-900">
-              {completedAnnexuresCount}/{totalRequiredAnnexuresCount || 8}
+              {completedAnnexuresCount}/{totalRequiredAnnexuresCount}
             </p>
             <p className="text-xs text-slate-500 mt-0.5">Annexures Completed (Active Applications)</p>
           </div>
@@ -229,43 +213,49 @@ export default function InstDashboard({ myApplications = [] }) {
         </div>
       </div>
 
-      {/* Institution Application Drafts Section (Editable) */}
-      {Object.keys(draftsMap).length > 0 && (
+      {/* Institution Application Drafts Section (Incomplete / Editable) */}
+      {draftsList.length > 0 && (
         <div className="bg-amber-50/60 border border-amber-200 rounded-2xl shadow-sm p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Edit3 size={16} className="text-amber-700" />
-              <h3 className="text-sm font-bold text-slate-900">Application Drafts (In Progress — Editable)</h3>
+              <h3 className="text-sm font-bold text-slate-900">Incomplete Applications &amp; Drafts</h3>
             </div>
             <span className="text-xs font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-full font-mono">
-              {Object.keys(draftsMap).length} Draft(s) Stored
+              {draftsList.length} Draft(s) Stored
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {Object.values(draftsMap).map((d) => (
-              <div key={d.id} className="bg-white border border-amber-200 rounded-xl p-4 flex items-center justify-between shadow-xs">
-                <div>
-                  <div className="flex items-center gap-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-72 overflow-y-auto pr-1">
+            {draftsList.map((d) => (
+              <div key={d.id} className="bg-white border border-amber-200 rounded-xl p-4 flex items-center justify-between shadow-xs gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-mono text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">{d.id}</span>
-                    <span className="text-[10px] font-bold text-amber-700 uppercase bg-amber-100 px-2 py-0.5 rounded-md">Draft</span>
+                    <span className="text-[10px] font-bold text-amber-700 uppercase bg-amber-100 px-2 py-0.5 rounded-md">
+                      Step {d.step || 1}/3 · Incomplete
+                    </span>
                   </div>
-                  <p className="text-xs font-bold text-slate-900 mt-1">{d.institutionName || "Draft Application"}</p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">Last saved: {d.updatedAt || "Recently"}</p>
+                  <p className="text-xs font-bold text-slate-900 mt-1 truncate">
+                    {d.institutionName || d.form?.institutionName || "Draft Application"}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                    {d.typeLabel || "Application Draft"} · Last saved: {d.updatedAt || "Recently"}
+                  </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                   <button
-                    onClick={() => handleEditDraft(d.id)}
+                    onClick={() => handleEditDraft(d)}
                     className="text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 rounded-lg flex items-center gap-1 shadow-xs cursor-pointer transition-all"
                   >
-                    <Edit3 size={12} /> Edit Draft
+                    <Edit3 size={12} /> Complete
                   </button>
                   <button
                     onClick={() => handleDeleteDraft(d.id)}
-                    className="text-xs text-red-600 hover:text-red-700 hover:bg-red-50 p-1.5 rounded-lg transition-all cursor-pointer"
+                    className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition-all cursor-pointer"
                     title="Delete Draft"
                   >
-                    <Trash2 size={13} />
+                    <Trash2 size={12} /> Delete
                   </button>
                 </div>
               </div>
@@ -282,27 +272,29 @@ export default function InstDashboard({ myApplications = [] }) {
             <div>
               <h3 className="text-sm font-bold text-slate-900">Application History</h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                {pendingApps.length} active application(s) awaiting completion
+                {displayApps.length} submitted application(s) · {pendingApps.length} active
               </p>
             </div>
             <button
-              onClick={() => navigate("/institution/submit")}
+              onClick={handleStartNewApplication}
               className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1 cursor-pointer"
             >
               <PlusCircle size={13} />
               New Application
             </button>
           </div>
-          <div className="space-y-3">
+          <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
             {displayApps.length > 0 ? (
               displayApps.map((a, idx) => {
-                const isApproved = a.status === "Approved";
-                const isSelected = a.id === activeApp.id;
+                const isApproved = (a.status || "").toLowerCase().includes("approved");
+                const isIncomplete = isDraftApplication(a);
+                const isSelected = activeApp && a.id === activeApp.id;
+                const realNlp = getAppRealNlpScore(a);
 
                 return (
                   <div
                     key={a.id ? `my-app-${a.id}` : `my-app-idx-${idx}`}
-                    className={`flex items-center justify-between p-3.5 rounded-xl border ${
+                    className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border ${
                       isApproved
                         ? "bg-emerald-50/30 border-emerald-200/80"
                         : isSelected
@@ -310,8 +302,8 @@ export default function InstDashboard({ myApplications = [] }) {
                           : "bg-slate-50 border-slate-100"
                     }`}
                   >
-                    <div>
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <p className="font-mono text-xs font-bold text-slate-800">{a.id}</p>
                         {isApproved ? (
                           <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full flex items-center gap-1 font-mono">
@@ -323,18 +315,40 @@ export default function InstDashboard({ myApplications = [] }) {
                           </span>
                         ) : null}
                       </div>
-                      <p className="text-xs text-slate-500 mt-1">
-                        Cycle {a.cycle || "2025–26"} · Submitted {a.submitted || "2026-08-12"}
+                      <p className="text-xs font-semibold text-slate-700 mt-1 truncate">
+                        {a.name || a.institutionName || instName} · {a.type || "Compliance Filing"}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Cycle {a.cycle || "2025–26"} · Submitted {a.submitted || a.submissionDate || "Just now"}
                       </p>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        {a.stage || (isApproved ? "Approved & Granted" : "Document Verification")} · {a.daysElapsed || 0} days
+                        {a.stage || (isApproved ? "Approved & Granted" : "Document Verification")} · {a.daysElapsed ?? 0} days
                       </p>
                     </div>
-                    <div className="text-right">
+                    <div className="text-right shrink-0 flex flex-col items-end gap-1.5">
                       <StatusBadge status={a.status || "New"} />
-                      <p className="font-mono text-xs font-bold text-emerald-700 mt-1.5">
-                        NLP: {a.nlpScore || (isApproved ? 100 : 85)}/100
+                      <p className="font-mono text-xs font-bold text-emerald-700">
+                        NLP: {realNlp}/100
                       </p>
+                      {isIncomplete && (
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => handleEditDraft(a)}
+                            className="text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition-all shadow-2xs"
+                          >
+                            <Edit3 size={11} /> Complete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteDraft(a.id)}
+                            className="text-[11px] font-bold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-2 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition-all"
+                            title={`Delete ${a.id}`}
+                          >
+                            <Trash2 size={11} /> Delete
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -347,7 +361,7 @@ export default function InstDashboard({ myApplications = [] }) {
                   Start your digitized compliance recognition filing for cycle 2025–26.
                 </p>
                 <button
-                  onClick={() => navigate("/institution/submit")}
+                  onClick={handleStartNewApplication}
                   className="text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-4 py-2 rounded-xl transition-all shadow-sm cursor-pointer"
                 >
                   File First Application
@@ -410,9 +424,13 @@ export default function InstDashboard({ myApplications = [] }) {
             ) : (
               <div className="text-center py-10 px-4 border border-dashed border-emerald-200 rounded-xl bg-emerald-50/30">
                 <CheckCircle size={24} className="mx-auto text-emerald-600 mb-2" />
-                <p className="text-xs font-bold text-emerald-900">All Annexures Uploaded & Verified!</p>
+                <p className="text-xs font-bold text-emerald-900">
+                  {displayApps.length > 0 ? "All Annexures Uploaded & Verified!" : "No Active Applications"}
+                </p>
                 <p className="text-[11px] text-emerald-700 mt-1">
-                  No missing annexures pending across active filings. Approved applications are completed.
+                  {displayApps.length > 0
+                    ? "No missing annexures pending across active filings. Approved applications are completed."
+                    : "File an application to track required annexure documents here."}
                 </p>
               </div>
             )}

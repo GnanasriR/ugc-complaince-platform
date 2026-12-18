@@ -1,75 +1,117 @@
-import { useState, useEffect } from "react";
-import { CheckCircle, Upload, AlertCircle, Send, ChevronRight, Save } from "lucide-react";
+import { useState, useEffect, useCallback } from "react";
+import { CheckCircle, Upload, AlertCircle, Send, ChevronRight, Save, RotateCcw, Trash2, Edit3, FileText } from "lucide-react";
 import { APPLICATION_CATALOGUE, BASE_REQUIRED_DOCS, EXTRA_REQUIRED_DOC } from "../../data";
 import { applicationsApi } from "../../services/api";
-import { useAuth } from "../../context/AuthContext";
+import { useAuth } from "../../context/useAuth";
 import PageHeader from "../shared/PageHeader";
 import StatusBadge from "../shared/StatusBadge";
 import { addNotification } from "../../utils/notifications";
 import { saveAppUploadedDoc } from "../../utils/appDocs";
+import {
+  deleteUserApplicationEverywhere,
+  deleteUserDraft,
+  getActiveUserDraft,
+  getAllDraftsForUser,
+  migrateUserDraftId,
+  saveUserDraft,
+  setActiveUserDraftId,
+} from "../../utils/institutionStore";
 
-export default function InstSubmit({ onSubmitApplication }) {
-  const { user } = useAuth();
-  const [step, setStep] = useState(1);
-  const [module, setModule] = useState("UGC");
-  const [selectedType, setSelectedType] = useState(null);
-  
-  const [form, setForm] = useState(() => ({
-    institutionName: user?.institutionName || "Institutional Applicant",
+async function computeFileHash(file) {
+  try {
+    const buffer = await file.arrayBuffer();
+    const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+  } catch {
+    return "SHA256_" + Math.random().toString(36).substring(2, 14).toUpperCase();
+  }
+}
+
+function generateApplicationId(prefix = "UGC") {
+  return `${prefix}-2025-${String(Math.floor(10000 + Math.random() * 90000))}`;
+}
+
+function buildDefaultForm(user) {
+  return {
+    institutionName: user?.institutionName || "",
     programme: "",
     cycle: "2025–26",
     state: "Karnataka",
     city: "Bengaluru",
-    contact: user?.fullName || "Authorised Representative",
-    email: user?.email || "registrar@institution.ac.in",
-    phone: user?.mobileNumber || "+91 98765 43210",
+    contact: user?.fullName || "",
+    email: user?.email || "",
+    phone: user?.mobileNumber || "",
     remarks: "",
+  };
+}
+
+export default function InstSubmit({ myApplications = [], onSubmitApplication }) {
+  const { user } = useAuth();
+  const [initialDraft] = useState(() => getActiveUserDraft(user, myApplications));
+  const [step, setStep] = useState(() => initialDraft?.step || 1);
+  const [module, setModule] = useState(() => initialDraft?.module || (initialDraft?.selectedType?.startsWith("aicte") ? "AICTE" : "UGC"));
+  const [selectedType, setSelectedType] = useState(() => initialDraft?.selectedType || null);
+
+  const [form, setForm] = useState(() => ({
+    ...buildDefaultForm(user),
+    ...(initialDraft?.form || {}),
   }));
 
-  // Update default form if user loads post-mount
-  useEffect(() => {
-    if (user) {
-      setForm((f) => ({
-        ...f,
-        institutionName: user.institutionName || f.institutionName,
-        contact: user.fullName || f.contact,
-        email: user.email || f.email,
-        phone: user.mobileNumber || f.phone,
-      }));
-    }
-  }, [user]);
-
-  const [docs, setDocs] = useState({});
+  const [docs, setDocs] = useState(() => initialDraft?.docs || {});
   const [submitted, setSubmitted] = useState(null);
-  const [activeAppId, setActiveAppId] = useState(null);
-  const [autoSaveStatus, setAutoSaveStatus] = useState("");
+  const [activeAppId, setActiveAppId] = useState(() => initialDraft?.id || null);
+  const [draftsVersion, setDraftsVersion] = useState(0);
+  const [autoSaveStatus, setAutoSaveStatus] = useState(() =>
+    initialDraft ? `Resumed incomplete application (${initialDraft.id}) at Step ${initialDraft.step || 1}` : ""
+  );
 
-  // Auto-sync documents uploaded in Document Vault into application form docs state
   useEffect(() => {
-    try {
-      const savedDocs = localStorage.getItem("ugc_doc_vault_items");
-      if (savedDocs) {
-        const parsed = JSON.parse(savedDocs);
-        if (Array.isArray(parsed)) {
-          const synced = {};
-          parsed.forEach((d) => {
-            if (d.done) {
-              synced[d.name || d.item || d.id] = {
-                fileName: d.fileName,
-                fileSizeMb: d.fileSizeMb,
-                fileHash: d.fileHash,
-                uploadedAt: d.uploadedAt,
-                done: true,
+    const refreshDrafts = () => {
+      setDraftsVersion((v) => v + 1);
+    };
+    window.addEventListener("ugc_drafts_updated", refreshDrafts);
+    window.addEventListener("ugc_application_deleted", refreshDrafts);
+    window.addEventListener("storage", refreshDrafts);
+    return () => {
+      window.removeEventListener("ugc_drafts_updated", refreshDrafts);
+      window.removeEventListener("ugc_application_deleted", refreshDrafts);
+      window.removeEventListener("storage", refreshDrafts);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeAppId || submitted) return;
+    let cancelled = false;
+    applicationsApi
+      .getDocuments(activeAppId)
+      .then((remoteDocs) => {
+        if (cancelled || !Array.isArray(remoteDocs) || remoteDocs.length === 0) return;
+        setDocs((prev) => {
+          const next = { ...prev };
+          remoteDocs.forEach((doc) => {
+            const key = doc.slotName || doc.fileName;
+            if (key && !next[key]) {
+              next[key] = {
+                fileName: doc.fileName || `${key}.pdf`,
+                fileSizeMb: doc.fileSize ? (doc.fileSize / (1024 * 1024)).toFixed(2) : "0.50",
+                fileSize: doc.fileSize || 512000,
+                fileType: doc.fileType || "PDF",
+                fileHash: doc.fileHash || "",
+                uploadedAt: doc.uploadedAt ? String(doc.uploadedAt).slice(0, 19) : "Uploaded",
               };
             }
           });
-          if (Object.keys(synced).length > 0) {
-            setDocs((prev) => ({ ...synced, ...prev }));
-          }
-        }
-      }
-    } catch (e) {}
-  }, []);
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAppId, submitted]);
+
+  const draftsList = draftsVersion >= 0 ? Object.values(getAllDraftsForUser(user, myApplications)) : [];
 
   const update = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const steps = ["Application Type", "Details", "Documents"];
@@ -88,110 +130,104 @@ export default function InstSubmit({ onSubmitApplication }) {
     return Boolean(docs[docNameStr]);
   });
   const uploadedCount = uploadedRequiredDocs.length;
-  const allUploaded = requiredDocs.length > 0 && uploadedCount === requiredDocs.length;
   const hasAtLeastOneDoc = uploadedCount >= 1;
 
-  // Pre-load draft if selected for editing from Institution Dashboard
-  useEffect(() => {
-    try {
-      const activeEditId = localStorage.getItem("ugc_active_edit_draft_id");
-      if (activeEditId) {
-        const savedDrafts = localStorage.getItem("ugc_institution_drafts");
-        if (savedDrafts) {
-          const parsed = JSON.parse(savedDrafts);
-          const targetDraft = parsed[activeEditId];
-          if (targetDraft) {
-            setActiveAppId(targetDraft.id);
-            if (targetDraft.selectedType) setSelectedType(targetDraft.selectedType);
-            if (targetDraft.step) setStep(targetDraft.step);
-            if (targetDraft.form) setForm((f) => ({ ...f, ...targetDraft.form }));
-            if (targetDraft.docs) setDocs(targetDraft.docs);
-          }
-        }
-      }
-    } catch (e) {}
-  }, []);
-
-  const saveDraftToStore = (draftId, updatedForm, updatedStep, updatedDocs, selectedCategory) => {
-    if (!draftId) return;
-    try {
-      const saved = localStorage.getItem("ugc_institution_drafts");
-      const drafts = saved ? JSON.parse(saved) : {};
-      drafts[draftId] = {
+  const persistDraft = useCallback(
+    (draftId, updatedForm, updatedStep, updatedDocs, selectedCategory, currentModule = module) => {
+      if (!draftId) return;
+      const catInfo = selectedCategory
+        ? [...APPLICATION_CATALOGUE.UGC, ...APPLICATION_CATALOGUE.AICTE].find((t) => t.id === selectedCategory)
+        : null;
+      saveUserDraft(user, {
         id: draftId,
-        institutionName: updatedForm.institutionName || "Institutional Applicant",
+        institutionName: updatedForm.institutionName || user?.institutionName || "Draft Application",
         selectedType: selectedCategory,
+        typeLabel: catInfo?.label || "Application Draft",
+        module: currentModule,
         step: updatedStep,
         form: updatedForm,
         docs: updatedDocs,
-        status: "DRAFT",
-        updatedAt: new Date().toLocaleTimeString(),
-      };
-      localStorage.setItem("ugc_institution_drafts", JSON.stringify(drafts));
-      window.dispatchEvent(new CustomEvent("ugc_drafts_updated"));
-    } catch (e) {}
-  };
+      });
+    },
+    [module, user]
+  );
 
-  // Auto-Save Draft Interval every 60 seconds (FR-APP-002)
+  // Persist draft immediately on any step/form/docs/type change when activeAppId exists
   useEffect(() => {
     if (!activeAppId || submitted) return;
 
-    saveDraftToStore(activeAppId, form, step, docs, selectedType);
+    persistDraft(activeAppId, form, step, docs, selectedType, module);
 
     const interval = setInterval(() => {
       setAutoSaveStatus("Saving draft...");
-      saveDraftToStore(activeAppId, form, step, docs, selectedType);
+      persistDraft(activeAppId, form, step, docs, selectedType, module);
       applicationsApi
         .saveDraft(activeAppId, JSON.stringify(form))
         .then(() => {
           setAutoSaveStatus("Draft auto-saved at " + new Date().toLocaleTimeString());
           setTimeout(() => setAutoSaveStatus(""), 3000);
         })
-        .catch((err) => {
-          setAutoSaveStatus("Draft saved locally");
+        .catch(() => {
+          setAutoSaveStatus("Draft saved locally at " + new Date().toLocaleTimeString());
           setTimeout(() => setAutoSaveStatus(""), 3000);
         });
     }, 15000);
 
     return () => clearInterval(interval);
-  }, [activeAppId, form, step, docs, selectedType, submitted]);
+  }, [activeAppId, form, step, docs, selectedType, module, submitted, persistDraft]);
+
+  const handleSelectType = (typeId) => {
+    setSelectedType(typeId);
+    const isAicte = typeId.startsWith("aicte");
+    const targetModule = isAicte ? "AICTE" : "UGC";
+    const draftId = activeAppId || generateApplicationId(isAicte ? "AICTE" : "UGC");
+    if (!activeAppId) {
+      setActiveAppId(draftId);
+    }
+    persistDraft(draftId, form, step, docs, typeId, targetModule);
+    setAutoSaveStatus(`Draft ${draftId} saved`);
+  };
+
+  const handleManualSaveDraft = () => {
+    const isAicte = (selectedType || "").startsWith("aicte") || module === "AICTE";
+    const draftId = activeAppId || generateApplicationId(isAicte ? "AICTE" : "UGC");
+    if (!activeAppId) {
+      setActiveAppId(draftId);
+    }
+    persistDraft(draftId, form, step, docs, selectedType, module);
+    applicationsApi.saveDraft(draftId, JSON.stringify(form)).catch(() => {});
+    setAutoSaveStatus(`Draft ${draftId} saved at ${new Date().toLocaleTimeString()}`);
+  };
 
   const handleNextStep = () => {
     if (step === 1 && selectedType) {
-      // Create Application in DRAFT status on backend (FR-APP-001)
       const isAicte = selectedType?.startsWith("aicte");
-      const tempId = activeAppId || `${isAicte ? "AICTE" : "UGC"}-2025-${String(Math.floor(10000 + Math.random() * 90000))}`;
+      const tempId = activeAppId || generateApplicationId(isAicte ? "AICTE" : "UGC");
       setActiveAppId(tempId);
-      saveDraftToStore(tempId, form, 2, docs, selectedType);
-      applicationsApi
-        .create({
-          id: tempId,
-          name: form.institutionName || "Institutional Applicant",
-          type: typeInfo?.label || "General",
-          regulatoryBody: isAicte ? "AICTE" : "UGC",
-          state: form.state || "Karnataka",
-          academicYear: form.cycle || "2025–26",
-          status: "DRAFT",
-        })
-        .then((res) => {
-          if (res && res.id) {
-            setActiveAppId(res.id);
-          }
-        })
-        .catch((err) => console.warn("[Draft Init]", err.message));
+      persistDraft(tempId, form, 2, docs, selectedType, module);
+      if (!activeAppId) {
+        applicationsApi
+          .create({
+            id: tempId,
+            name: form.institutionName || user?.institutionName || "Institutional Applicant",
+            type: typeInfo?.label || "General",
+            regulatoryBody: isAicte ? "AICTE" : "UGC",
+            state: form.state || "Karnataka",
+            academicYear: form.cycle || "2025–26",
+            status: "DRAFT",
+          })
+          .then((res) => {
+            if (res && res.id && res.id !== tempId) {
+              migrateUserDraftId(user, tempId, res.id);
+              setActiveAppId(res.id);
+            }
+          })
+          .catch((err) => console.warn("[Draft Init]", err.message));
+      }
+    } else if (activeAppId) {
+      persistDraft(activeAppId, form, Math.min(3, step + 1), docs, selectedType, module);
     }
     setStep((s) => Math.min(3, s + 1));
-  };
-
-  const computeFileHash = async (file) => {
-    try {
-      const buffer = await file.arrayBuffer();
-      const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
-    } catch (e) {
-      return "SHA256_" + Math.random().toString(36).substring(2, 14).toUpperCase();
-    }
   };
 
   const handleFileUpload = async (docName, file) => {
@@ -249,19 +285,28 @@ export default function InstSubmit({ onSubmitApplication }) {
   };
 
   const handleSubmit = () => {
-    const finalId = activeAppId || `APP-2025-${String(900 + Math.floor(Math.random() * 90)).padStart(4, "0")}`;
+    const finalId = activeAppId || generateApplicationId("APP");
     
     // Remove from draft store once submitted
+    deleteUserDraft(user, finalId);
+
+    // Sync uploaded documents to this application's vault checklist
     try {
-      localStorage.removeItem("ugc_active_edit_draft_id");
-      const savedDrafts = localStorage.getItem("ugc_institution_drafts");
-      if (savedDrafts) {
-        const parsed = JSON.parse(savedDrafts);
-        delete parsed[finalId];
-        localStorage.setItem("ugc_institution_drafts", JSON.stringify(parsed));
-      }
-      window.dispatchEvent(new CustomEvent("ugc_drafts_updated"));
-    } catch (e) {}
+      const vaultList = requiredDocs.map((d, idx) => {
+        const docName = typeof d === "string" ? d : (d?.name || `Required Document ${idx + 1}`);
+        const meta = docs[docName];
+        return {
+          id: `chk-${idx + 1}`,
+          name: docName,
+          item: docName,
+          done: Boolean(meta),
+          ...(meta || {}),
+        };
+      });
+      localStorage.setItem(`ugc_vault_items_${finalId}`, JSON.stringify(vaultList));
+    } catch {
+      // Ignore storage error
+    }
 
     // Submit Application to backend (FR-APP-002)
     applicationsApi
@@ -271,7 +316,7 @@ export default function InstSubmit({ onSubmitApplication }) {
     // Send real-time notification to UGC Dashboard
     addNotification("ugc", {
       title: "New Application Submitted",
-      desc: `New Application ${finalId} submitted by ${form.institutionName} (${typeInfo?.label || "General"}, ${form.state}). Awaiting UGC officer review.`,
+      desc: `New Application ${finalId} submitted by ${form.institutionName || user?.institutionName || "Institution"} (${typeInfo?.label || "General"}, ${form.state}). Awaiting UGC officer review.`,
       tone: "bg-blue-100 text-blue-700",
       iconName: "FileText",
     });
@@ -299,7 +344,9 @@ export default function InstSubmit({ onSubmitApplication }) {
             const resData = data.resolution;
             try {
               localStorage.setItem(`ugc_app_resolved_norm_${finalId}`, JSON.stringify(resData));
-            } catch (e) {}
+            } catch {
+              // Ignore storage error
+            }
 
             addNotification("ugc", {
               title: "AI Regulatory Norm Resolved",
@@ -310,24 +357,75 @@ export default function InstSubmit({ onSubmitApplication }) {
           }
         })
         .catch(() => {});
-    } catch (e) {}
+    } catch {
+      // Ignore storage error
+    }
 
+    const submittedDate = new Date().toISOString().slice(0, 10);
+    const resolvedName = form.institutionName || user?.institutionName || "Institutional Applicant";
     onSubmitApplication(
-      { id: finalId, name: form.institutionName, type: typeInfo?.label ?? "General", state: form.state },
-      { id: finalId, cycle: form.cycle, type: typeInfo?.label ?? "General", submitted: new Date().toISOString().slice(0, 10) }
+      {
+        id: finalId,
+        name: resolvedName,
+        institutionName: resolvedName,
+        type: typeInfo?.label ?? "General",
+        state: form.state,
+        cycle: form.cycle,
+        submitted: submittedDate,
+      },
+      {
+        id: finalId,
+        name: resolvedName,
+        institutionName: resolvedName,
+        cycle: form.cycle,
+        state: form.state,
+        type: typeInfo?.label ?? "General",
+        submitted: submittedDate,
+      }
     );
     setSubmitted(finalId);
   };
 
   const resetWizard = () => {
-    try {
-      localStorage.removeItem("ugc_active_edit_draft_id");
-    } catch (e) {}
+    setActiveUserDraftId(user, null);
     setStep(1);
+    setModule("UGC");
     setSelectedType(null);
+    setForm(buildDefaultForm(user));
     setDocs({});
     setSubmitted(null);
     setActiveAppId(null);
+    setAutoSaveStatus("");
+  };
+
+  const handleLoadDraft = (draft) => {
+    if (!draft) return;
+    if (activeAppId && activeAppId !== draft.id) {
+      persistDraft(activeAppId, form, step, docs, selectedType, module);
+    }
+    setActiveUserDraftId(user, draft.id);
+    setActiveAppId(draft.id);
+    setStep(draft.step || 1);
+    setModule(draft.module || (draft.selectedType?.startsWith("aicte") ? "AICTE" : "UGC"));
+    setSelectedType(draft.selectedType || null);
+    setForm({
+      ...buildDefaultForm(user),
+      ...(draft.form || {}),
+    });
+    setDocs(draft.docs || {});
+    setSubmitted(null);
+    setAutoSaveStatus(`Loaded draft ${draft.id} for editing (Step ${draft.step || 1}/3)`);
+  };
+
+  const handleDeleteDraftById = (draftId) => {
+    if (!draftId) return;
+    deleteUserApplicationEverywhere(user, draftId);
+    applicationsApi.delete(draftId).catch(() => {});
+    if (draftId === activeAppId) {
+      resetWizard();
+    }
+    setDraftsVersion((v) => v + 1);
+    setAutoSaveStatus(`Draft ${draftId} deleted`);
   };
 
   if (submitted) {
@@ -362,12 +460,112 @@ export default function InstSubmit({ onSubmitApplication }) {
       <PageHeader
         title="New Compliance Application"
         subtitle="UGC / AICTE Recognition, Approval & Compliance Filing"
-      />
+      >
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleManualSaveDraft}
+            className="text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
+          >
+            <Save size={13} /> Save Draft
+          </button>
+          {activeAppId && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleDeleteDraftById(activeAppId)}
+                className="text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 size={13} /> Delete Draft
+              </button>
+              <button
+                type="button"
+                onClick={resetWizard}
+                className="text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw size={13} /> Start Fresh
+              </button>
+            </>
+          )}
+        </div>
+      </PageHeader>
 
       {autoSaveStatus && (
         <div className="mb-4 bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs px-4 py-2 rounded-xl flex items-center gap-2 font-medium">
           <Save size={13} className="animate-pulse" />
           <span>{autoSaveStatus}</span>
+        </div>
+      )}
+
+      {draftsList.length > 0 && (
+        <div className="mb-5 bg-amber-50/70 border border-amber-200 rounded-2xl p-4 shadow-xs">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <FileText size={15} className="text-amber-700" />
+              <h3 className="text-xs font-black text-amber-900 uppercase tracking-wide">
+                Saved Draft Applications ({draftsList.length})
+              </h3>
+            </div>
+            <span className="text-[11px] font-medium text-amber-700">
+              Select any draft to edit or delete it
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-64 overflow-y-auto pr-1">
+            {draftsList.map((d) => {
+              const isCurrent = d.id === activeAppId;
+              return (
+                <div
+                  key={d.id}
+                  className={`bg-white border rounded-xl p-3.5 flex items-center justify-between gap-3 transition-all ${
+                    isCurrent ? "border-emerald-400 ring-1 ring-emerald-200 shadow-sm" : "border-amber-200"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                        {d.id}
+                      </span>
+                      <span className="text-[10px] font-bold text-amber-700 uppercase bg-amber-100 px-2 py-0.5 rounded-md">
+                        Step {d.step || 1}/3 · Incomplete
+                      </span>
+                      {isCurrent && (
+                        <span className="text-[10px] font-bold text-emerald-700 uppercase bg-emerald-100 px-2 py-0.5 rounded-md">
+                          Editing
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs font-bold text-slate-900 mt-1 truncate">
+                      {d.institutionName || d.form?.institutionName || "Draft Application"}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      {d.typeLabel || "Application Draft"} · Last saved: {d.updatedAt || "Recently"}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleLoadDraft(d)}
+                      className={`text-xs font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition-all ${
+                        isCurrent
+                          ? "text-emerald-700 bg-emerald-50 border border-emerald-200"
+                          : "text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs"
+                      }`}
+                    >
+                      <Edit3 size={12} /> {isCurrent ? "Active" : "Complete"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteDraftById(d.id)}
+                      className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition-all"
+                      title={`Delete draft ${d.id}`}
+                    >
+                      <Trash2 size={12} /> Delete
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -424,7 +622,7 @@ export default function InstSubmit({ onSubmitApplication }) {
               {APPLICATION_CATALOGUE[module].map((t) => (
                 <button
                   key={t.id}
-                  onClick={() => setSelectedType(t.id)}
+                  onClick={() => handleSelectType(t.id)}
                   className={`text-left p-4 rounded-xl border transition-all flex items-start gap-3 ${
                     selectedType === t.id
                       ? "border-emerald-400 bg-emerald-50 ring-1 ring-emerald-300"
@@ -475,7 +673,7 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div className="col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">1. Distinct Discipline *</label>
                   <input
-                    value={form.distinctDiscipline || "Artificial Intelligence & Quantum Computing"}
+                    value={form.distinctDiscipline || ""}
                     onChange={(e) => update("distinctDiscipline", e.target.value)}
                     placeholder="e.g. Artificial Intelligence, Renewable Energy, Health Sciences"
                     className={ic}
@@ -485,7 +683,7 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div className="col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">2. Mandatory 5 Academic Programmes *</label>
                   <textarea
-                    value={form.programmesList || "1. B.Tech AI & ML\n2. M.Tech Quantum Computing\n3. B.Sc Data Science\n4. M.Sc Robotics & Automation\n5. Ph.D. Advanced Intelligent Systems"}
+                    value={form.programmesList || ""}
                     onChange={(e) => update("programmesList", e.target.value)}
                     rows={4}
                     placeholder="List 5 proposed degree/diploma academic programmes..."
@@ -496,7 +694,7 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">3. Infrastructure (Land & Built-up Sq. Ft) *</label>
                   <input
-                    value={form.builtUpAreaSqFt || "85,000 sq ft"}
+                    value={form.builtUpAreaSqFt || ""}
                     onChange={(e) => update("builtUpAreaSqFt", e.target.value)}
                     placeholder="e.g. 85,000 sq ft"
                     className={ic}
@@ -506,7 +704,7 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">4. Financial / Corpus Reserve Deposit *</label>
                   <input
-                    value={form.corpusFundCr || "₹10.0 Crore"}
+                    value={form.corpusFundCr || ""}
                     onChange={(e) => update("corpusFundCr", e.target.value)}
                     placeholder="e.g. ₹10.0 Crore"
                     className={ic}
@@ -523,7 +721,7 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div className="col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">1. Distinct Discipline Addition *</label>
                   <input
-                    value={form.distinctDiscipline || "School of Advanced Robotics & Autonomous Systems"}
+                    value={form.distinctDiscipline || ""}
                     onChange={(e) => update("distinctDiscipline", e.target.value)}
                     placeholder="e.g. School of Renewable Tech & Energy Storage"
                     className={ic}
@@ -533,7 +731,7 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">2. Existing Infrastructure Expansion Audit *</label>
                   <input
-                    value={form.builtUpAreaSqFt || "Existing Wing B (45,000 sq ft Shared Labs)"}
+                    value={form.builtUpAreaSqFt || ""}
                     onChange={(e) => update("builtUpAreaSqFt", e.target.value)}
                     placeholder="e.g. Existing Wing A (35,000 sq ft)"
                     className={ic}
@@ -543,7 +741,7 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">3. Supplemental Corpus Allocation *</label>
                   <input
-                    value={form.corpusFundCr || "₹5.0 Crore Supplemental"}
+                    value={form.corpusFundCr || ""}
                     onChange={(e) => update("corpusFundCr", e.target.value)}
                     placeholder="e.g. ₹5.0 Crore"
                     className={ic}
@@ -560,8 +758,9 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">1. Eligibility Standing *</label>
                   <input
-                    value={form.eligibilityStanding || "Sec 2(f)/12(B) Recognized State University"}
+                    value={form.eligibilityStanding || ""}
                     onChange={(e) => update("eligibilityStanding", e.target.value)}
+                    placeholder="e.g. Sec 2(f)/12(B) Recognized State University"
                     className={ic}
                   />
                 </div>
@@ -569,8 +768,9 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">2. Accreditation / NIRF Ranking *</label>
                   <input
-                    value={form.accreditationGrade || "NAAC A++ (CGPA 3.65) · NIRF Rank #42"}
+                    value={form.accreditationGrade || ""}
                     onChange={(e) => update("accreditationGrade", e.target.value)}
+                    placeholder="e.g. NAAC A++ (CGPA 3.65) · NIRF Rank #42"
                     className={ic}
                   />
                 </div>
@@ -578,8 +778,9 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">3. Faculty & Student Ratio *</label>
                   <input
-                    value={form.facultyCount || "68 Faculty (75% PhD) · 1:15 Ratio"}
+                    value={form.facultyCount || ""}
                     onChange={(e) => update("facultyCount", e.target.value)}
+                    placeholder="e.g. 68 Faculty (75% PhD) · 1:15 Ratio"
                     className={ic}
                   />
                 </div>
@@ -587,8 +788,9 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">4. Infrastructure & Land Sq. Ft *</label>
                   <input
-                    value={form.builtUpAreaSqFt || "10.5 Acres · 61,200 sq ft Built-up"}
+                    value={form.builtUpAreaSqFt || ""}
                     onChange={(e) => update("builtUpAreaSqFt", e.target.value)}
+                    placeholder="e.g. 10.5 Acres · 61,200 sq ft Built-up"
                     className={ic}
                   />
                 </div>
@@ -596,8 +798,9 @@ export default function InstSubmit({ onSubmitApplication }) {
                 <div className="col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">5. Financial / Corpus Fund *</label>
                   <input
-                    value={form.corpusFundCr || "₹5.0 Crore Corpus Fund Deposit · Audited Balance Sheet OK"}
+                    value={form.corpusFundCr || ""}
                     onChange={(e) => update("corpusFundCr", e.target.value)}
+                    placeholder="e.g. ₹5.0 Crore Corpus Fund Deposit · Audited Balance Sheet OK"
                     className={ic}
                   />
                 </div>
@@ -708,11 +911,11 @@ export default function InstSubmit({ onSubmitApplication }) {
                       </div>
 
                       <div className="flex-1 min-w-0">
-                        <p className="text-xs font-bold text-slate-900 truncate">{d}</p>
+                        <p className="text-xs font-bold text-slate-900 truncate">{docNameStr}</p>
                         {isUploaded ? (
                           <div className="space-y-0.5 mt-1">
                             <p className="text-[11px] font-semibold text-emerald-700 truncate">
-                              📄 {docMeta.fileName || `${d}.pdf`} ({docMeta.fileSizeMb || "2.40"} MB)
+                              📄 {docMeta.fileName || `${docNameStr}.pdf`} ({docMeta.fileSizeMb || "2.40"} MB)
                             </p>
                             <p className="text-[10px] text-slate-500 font-mono truncate">
                               SHA-256: {docMeta.fileHash ? `${docMeta.fileHash.substring(0, 16)}...` : "VERIFIED"}
@@ -731,14 +934,14 @@ export default function InstSubmit({ onSubmitApplication }) {
                         <>
                           <button
                             type="button"
-                            onClick={() => document.getElementById(`file-input-${d.replace(/\s+/g, "-")}`).click()}
+                            onClick={() => document.getElementById(safeId)?.click()}
                             className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 bg-white border border-emerald-200 hover:bg-emerald-50 px-2.5 py-1 rounded-md transition-all cursor-pointer"
                           >
                             Replace File
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleRemoveDocument(d)}
+                            onClick={() => handleRemoveDocument(docNameStr)}
                             className="text-[11px] font-semibold text-red-600 hover:text-red-700 bg-white border border-red-200 hover:bg-red-50 px-2.5 py-1 rounded-md transition-all cursor-pointer"
                           >
                             Remove

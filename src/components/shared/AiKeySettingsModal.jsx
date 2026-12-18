@@ -1,12 +1,14 @@
-import { useState, useEffect } from "react";
-import { Key, ShieldCheck, CheckCircle2, AlertTriangle, RefreshCw, X, Cpu, Server, Sparkles, Mail, Send } from "lucide-react";
+import { useState } from "react";
+import { Key, ShieldCheck, CheckCircle2, AlertTriangle, RefreshCw, X, Cpu, Sparkles, Mail, Send } from "lucide-react";
 import { aiApi } from "../../services/api";
 
 export default function AiKeySettingsModal({ isOpen, onClose }) {
   const [activeTab, setActiveTab] = useState("ai"); // "ai" | "smtp"
 
   // AI Key State
-  const [apiKey, setApiKey] = useState("");
+  const [apiKey, setApiKey] = useState(
+    () => localStorage.getItem("ugc_ai_api_key") || "UGC-COMPLIANCE-AI-SECRET-KEY-2025"
+  );
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -20,11 +22,6 @@ export default function AiKeySettingsModal({ isOpen, onClose }) {
 
   const [smtpTesting, setSmtpTesting] = useState(false);
   const [smtpTestResult, setSmtpTestResult] = useState(null);
-
-  useEffect(() => {
-    const existingKey = localStorage.getItem("ugc_ai_api_key") || "UGC-COMPLIANCE-AI-SECRET-KEY-2025";
-    setApiKey(existingKey);
-  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -82,7 +79,7 @@ export default function AiKeySettingsModal({ isOpen, onClose }) {
           message: data.message || data.error || "SMTP Connection Failed. Verify host, port, and App Password.",
         });
       }
-    } catch (err) {
+    } catch {
       setSmtpTesting(false);
       setSmtpTestResult({
         success: false,

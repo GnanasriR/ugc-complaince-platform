@@ -50,8 +50,8 @@ export default function InstitutionApp({ myApplications, onSubmitApplication }) 
   const views = {
     dashboard: <InstDashboard myApplications={myApplications} />,
     assess: <InstSelfAssessment myApplications={myApplications} />,
-    vault: <InstDocVault />,
-    submit: <InstSubmit onSubmitApplication={onSubmitApplication} />,
+    vault: <InstDocVault myApplications={myApplications} />,
+    submit: <InstSubmit myApplications={myApplications} onSubmitApplication={onSubmitApplication} />,
     profile: <ProfilePage portal="institution" />,
     notifications: <NotificationsPage portal="institution" />,
   };

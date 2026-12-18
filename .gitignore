@@ -25,3 +25,5 @@ scratch/
 .vscode/*
 !.vscode/extensions.json
 .idea
+
+microservices/python-ai-service/models/

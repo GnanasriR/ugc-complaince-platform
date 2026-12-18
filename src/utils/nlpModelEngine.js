@@ -289,7 +289,7 @@ export const APPLICATION_NLP_MODEL_DATABASE = {
 /**
  * Retrieves per-application specific NLP parameters.
  */
-export function getNlpParametersForApp(appId, appName, appType) {
+export function getNlpParametersForApp(appId, appName) {
   if (appId && APPLICATION_NLP_MODEL_DATABASE[appId]) {
     return APPLICATION_NLP_MODEL_DATABASE[appId];
   }

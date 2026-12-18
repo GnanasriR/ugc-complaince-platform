@@ -31,6 +31,23 @@ export const INITIAL_DB_REPORTS = [
   },
 ];
 
+function postReportSync(endpoint, body) {
+  try {
+    const token = localStorage.getItem("ugc_auth_token");
+    const headers = {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: token.startsWith("Bearer ") ? token : `Bearer ${token}` } : {}),
+    };
+    fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    }).catch(() => {});
+  } catch {
+    // Ignore background sync failure when offline
+  }
+}
+
 export function getStoredReports() {
   try {
     const saved = localStorage.getItem("ugc_db_analytics_reports");
@@ -38,7 +55,9 @@ export function getStoredReports() {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   return INITIAL_DB_REPORTS;
 }
@@ -59,7 +78,9 @@ export function saveReportToDatabase(reportData) {
   const updated = [newReport, ...current];
   try {
     localStorage.setItem("ugc_db_analytics_reports", JSON.stringify(updated));
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   window.dispatchEvent(new CustomEvent("ugc_report_saved"));
   return newReport;
@@ -70,7 +91,9 @@ export function getAppAnalysisReport(appId) {
   try {
     const saved = localStorage.getItem(`ugc_db_app_report_${appId}`);
     if (saved) return JSON.parse(saved);
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
   return null;
 }
 
@@ -93,7 +116,9 @@ export function saveOrUpdateAppAnalysisReport(appId, reportData = {}) {
 
   try {
     localStorage.setItem(`ugc_db_app_report_${appId}`, JSON.stringify(updatedReport));
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   saveReportToDatabase({
     title: `Re-evaluated Analysis Report — ${appId} (${updatedReport.institutionName})`,
@@ -104,92 +129,23 @@ export function saveOrUpdateAppAnalysisReport(appId, reportData = {}) {
   });
 
   // Post to backend Spring Boot analytics-service MongoDB collection ugc_analytics_db.reports
-  try {
-    fetch(`/api/v1/analytics/reports/application/${appId}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: `Re-evaluated Analysis Report — ${appId} (${updatedReport.institutionName})`,
-        nlpComplianceScore: updatedReport.nlpScore,
-        mlApprovalProbability: updatedReport.mlProb,
-        riskTier: updatedReport.nlpScore >= 80 ? "Low" : updatedReport.nlpScore >= 60 ? "Medium" : "High",
-      }),
-    }).catch(() => {});
-  } catch (e) {}
-
-  // Post to backend Spring Boot ai-service MongoDB collection ugc_ai_db.ai_evaluation_reports
-  try {
-    fetch("/api/v1/ai/reports", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        applicationId: appId,
-        institutionName: updatedReport.institutionName,
-        recommendation: updatedReport.nlpScore >= 80 ? "RECOMMEND_APPROVAL" : "CONDITIONAL_APPROVAL",
-        executiveSummary: `Application Analysis Report evaluated for ${updatedReport.institutionName} (${appId}). Extracted NLP Score: ${updatedReport.nlpScore}%, ML Approval Probability: ${updatedReport.mlProb}%.`,
-        nlpComplianceScore: updatedReport.nlpScore,
-        mlApprovalProbability: updatedReport.mlProb,
-        riskTier: updatedReport.nlpScore >= 80 ? "Low" : updatedReport.nlpScore >= 60 ? "Medium" : "High",
-        evaluatorNotes: `Analysis report evaluated on ${updatedReport.lastEvaluatedAt}. Total document count: ${updatedReport.documentCount}.`,
-      }),
-    }).catch(() => {});
-  } catch (e) {}
-
-  // Post to backend Spring Boot ml-service MongoDB collection ugc_ml_db.ml_scores
-  try {
-    fetch("/api/v1/ml/score", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        applicationId: appId,
-        approvalProbability: updatedReport.mlProb,
-        riskTier: updatedReport.mlProb >= 70 ? "Low" : updatedReport.mlProb >= 45 ? "Medium" : "High",
-        modelVersion: "v2.1-XGBoost",
-      }),
-    }).catch(() => {});
-  } catch (e) {}
-
-  // Post to backend Spring Boot nlp-service MongoDB collection ugc_nlp_db.nlp_parameters
-  try {
-    fetch("/api/v1/nlp/parameters/batch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify([
-        { applicationId: appId, param: "Faculty-Student Ratio", declared: "1:15", verified: "1:19", status: "MISMATCH", confidence: 94, critical: true },
-        { applicationId: appId, param: "PhD Faculty Percentage", declared: "75%", verified: "71%", status: "MISMATCH", confidence: 91, critical: true },
-        { applicationId: appId, param: "Land & Built-up Area", declared: "85,000 sq ft", verified: "61,200 sq ft", status: "MISMATCH", confidence: 88, critical: true }
-      ]),
-    }).catch(() => {});
-  } catch (e) {}
-
-  // Post to backend Spring Boot ml-service MongoDB collection ugc_ml_db.shap_attributions
-  try {
-    fetch("/api/v1/ml/shap/batch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify([
-        { applicationId: appId, featureName: "PhD Faculty Pct", shapValue: 22.5, impactType: "POSITIVE", explanation: "High PhD faculty ratio boosts approval." },
-        { applicationId: appId, featureName: "Faculty-Student Ratio", shapValue: -28.4, impactType: "NEGATIVE", explanation: "Faculty ratio shortfall reduces approval probability." }
-      ]),
-    }).catch(() => {});
-  } catch (e) {}
+  postReportSync(`/api/v1/analytics/reports/application/${appId}`, {
+    title: `Re-evaluated Analysis Report — ${appId} (${updatedReport.institutionName})`,
+    nlpComplianceScore: updatedReport.nlpScore,
+    mlApprovalProbability: updatedReport.mlProb,
+    riskTier: updatedReport.nlpScore >= 80 ? "Low" : updatedReport.nlpScore >= 60 ? "Medium" : "High",
+  });
 
   // Post to backend Spring Boot anomaly-service MongoDB collection ugc_anomaly_db.anomalies
   if (updatedReport.nlpScore < 75) {
-    try {
-      fetch("/api/v1/anomalies", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: `Compliance Discrepancy — ${appId}`,
-          description: `Extracted NLP compliance score (${updatedReport.nlpScore}%) requires regulatory officer review for ${updatedReport.institutionName}.`,
-          severity: updatedReport.nlpScore < 50 ? "CRITICAL" : "HIGH",
-          category: "REGULATORY_DISCREPANCY",
-          confidence: 90,
-          affectedApps: appId,
-        }),
-      }).catch(() => {});
-    } catch (e) {}
+    postReportSync("/api/v1/anomalies", {
+      title: `Compliance Discrepancy — ${appId}`,
+      description: `Extracted NLP compliance score (${updatedReport.nlpScore}%) requires regulatory officer review for ${updatedReport.institutionName}.`,
+      severity: updatedReport.nlpScore < 50 ? "CRITICAL" : "HIGH",
+      category: "REGULATORY_DISCREPANCY",
+      confidence: 90,
+      affectedApps: appId,
+    });
   }
 
   window.dispatchEvent(new CustomEvent("ugc_app_report_updated", { detail: { appId, report: updatedReport } }));
@@ -199,8 +155,6 @@ export function saveOrUpdateAppAnalysisReport(appId, reportData = {}) {
 export function reEvaluateAllApplicationsWithNorms(activeNorms = {}) {
   const defaultAppIds = ["UGC-2025-78910", "UGC-2025-78911", "UGC-2025-78912", "UGC-2025-78913", "UGC-2025-78914", "UGC-2025-78915"];
   
-  const normSummary = activeNorms.summary || "New PDF Regulatory Norms Applied";
-  const appType = activeNorms.applicationType || "GENERAL";
   const normFile = activeNorms.filename || "Uploaded Regulatory PDF";
 
   const updatedAppReports = defaultAppIds.map((appId) => {
@@ -220,20 +174,6 @@ export function reEvaluateAllApplicationsWithNorms(activeNorms = {}) {
       normReference: normFile,
     });
   });
-
-  // Post bulk re-evaluation trigger to backend Spring Boot ai-service MongoDB collection ugc_ai_db.ai_evaluation_reports
-  try {
-    fetch("/api/v1/ai/reports/re-evaluate-all", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        normFilename: normFile,
-        applicationType: appType,
-        summary: normSummary,
-        reEvaluatedAt: new Date().toISOString(),
-      }),
-    }).catch(() => {});
-  } catch (e) {}
 
   window.dispatchEvent(new CustomEvent("ugc_all_reports_realigned", { detail: { activeNorms, updatedAppReports } }));
   return updatedAppReports;

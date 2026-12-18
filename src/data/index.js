@@ -2,8 +2,6 @@ import {
   Landmark,
   BadgeCheck,
   Star,
-  Globe,
-  ClipboardList,
   Building2,
   RefreshCw,
   BookOpen,

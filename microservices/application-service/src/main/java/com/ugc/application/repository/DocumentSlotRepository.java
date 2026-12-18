@@ -9,4 +9,5 @@ import java.util.List;
 @Repository
 public interface DocumentSlotRepository extends MongoRepository<DocumentSlotEntity, String> {
     List<DocumentSlotEntity> findByApplicationId(String applicationId);
+    void deleteByApplicationId(String applicationId);
 }

@@ -6,9 +6,9 @@ spring:
     name: auth-service
 
   datasource:
-    url: jdbc:mysql://localhost:3306/ugc_auth_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
-    username: root
-    password: gnanasriR@2005#
+    url: ${DB_URL:jdbc:mysql://localhost:3306/ugc_auth_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:gnanasriR@2005#}
     driver-class-name: com.mysql.cj.jdbc.Driver
 
   jpa:
@@ -29,8 +29,8 @@ spring:
   mail:
     host: ${SPRING_MAIL_HOST:smtp.gmail.com}
     port: ${SPRING_MAIL_PORT:587}
-    username: rgnanasri23@gmail.com
-    password: upbjffxvcgtemdhh
+    username: ${MAIL_USERNAME:rgnanasri23@gmail.com}
+    password: ${MAIL_PASSWORD:upbjffxvcgtemdhh}
     properties:
       mail:
         smtp:
@@ -45,8 +45,8 @@ spring:
 eureka:
   client:
     service-url:
-      defaultZone: http://localhost:8761/eureka/
+      defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
 
 jwt:
-  secret: mySuperSecretKeyForUGCProject12345678901234567890
+  secret: ${JWT_SECRET:mySuperSecretKeyForUGCProject12345678901234567890}
   expirationMs: 86400000

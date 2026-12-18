@@ -1,9 +1,9 @@
 import { useState, useEffect } from "react";
-import { FileText, FileSearch, AlertTriangle, Users, Download, CheckCircle, RefreshCw, Database, Clock, ShieldCheck } from "lucide-react";
+import { FileText, FileSearch, AlertTriangle, Download, CheckCircle, RefreshCw, Database, Clock, ShieldCheck } from "lucide-react";
 import { analyticsApi } from "../../services/api";
 import { getLiveAnomalies } from "../../utils/anomalies";
 import { getStoredReports, saveReportToDatabase } from "../../utils/reportsDb";
-import { useAuth } from "../../context/AuthContext";
+import { useAuth } from "../../context/useAuth";
 import PageHeader from "../shared/PageHeader";
 import { downloadPdfReport } from "../../utils/downloadPdf";
 
@@ -11,20 +11,11 @@ export default function UGCReports({ applications = [] }) {
   const { user } = useAuth();
   const [generating, setGenerating] = useState(null);
   const [reportSuccess, setReportSuccess] = useState(null);
-  const [consistencyMetrics, setConsistencyMetrics] = useState(null);
 
   // Stored Database Reports State
   const [dbReports, setDbReports] = useState(() => getStoredReports());
 
   useEffect(() => {
-    // Fetch Cohen's Kappa evaluator consistency (FR-REP-003)
-    analyticsApi
-      .getEvaluatorConsistency()
-      .then((data) => {
-        if (Array.isArray(data) && data.length > 0) setConsistencyMetrics(data);
-      })
-      .catch(() => {});
-
     // Fetch reports from backend API / database
     analyticsApi
       .getReports()
@@ -73,10 +64,6 @@ export default function UGCReports({ applications = [] }) {
           {
             title: "2. Key Findings & Anomaly Discrepancies",
             content: "Automated document hash verification detected high-risk discrepancies in faculty ratio declarations and land infrastructure documentation across select applicant institutions.",
-          },
-          {
-            title: "3. Inter-Rater Consistency Audit (Cohen's κ)",
-            content: "Evaluator panel calibration shows an overall Cohen's Kappa score of 0.84, confirming strong agreement and minimal litigation risk across review panels.",
           },
         ],
       });
@@ -153,35 +140,7 @@ export default function UGCReports({ applications = [] }) {
       bg: "bg-red-50",
       border: "border-red-200",
     },
-    {
-      id: "irc",
-      title: "Inter-Rater Consistency",
-      desc: "Cohen's κ across 47 reviewers. Identifies outlier evaluators and litigation-risk clusters.",
-      stats: ["κ = 0.74", "47 reviewers", "3 outlier pairs"],
-      format: "PDF",
-      icon: Users,
-      accent: "#059669",
-      bg: "bg-emerald-50",
-      border: "border-emerald-200",
-    },
   ];
-
-  const defaultKappa = [
-    { p: "Dr. A. Sharma × Prof. R. Menon", k: 0.91, l: "Almost Perfect" },
-    { p: "Dr. P. Verma × Dr. K. Patel", k: 0.83, l: "Strong" },
-    { p: "Evaluator 11 × Evaluator 31", k: 0.74, l: "Substantial" },
-    { p: "Evaluator 02 × Evaluator 19", k: 0.41, l: "Moderate" },
-    { p: "Evaluator 09 × Evaluator 44", k: 0.28, l: "Outlier" },
-  ];
-
-  const kappa = consistencyMetrics
-    ? consistencyMetrics.map((m, idx) => ({
-        id: m.evaluatorPair || m.id || `eval-pair-${idx}`,
-        p: m.evaluatorPair || (m.evaluator1 && m.evaluator2 ? `${m.evaluator1} × ${m.evaluator2}` : `Evaluator Panel #${idx + 1}`),
-        k: m.cohensKappa ?? m.kappaScore ?? 0.84,
-        l: m.status || "Substantial",
-      }))
-    : defaultKappa.map((d, idx) => ({ id: `def-pair-${idx}`, ...d }));
 
   return (
     <div className="p-6 space-y-6 min-h-full">
@@ -203,7 +162,7 @@ export default function UGCReports({ applications = [] }) {
       )}
 
       {/* Report Generation Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {reports.map((r) => (
           <div
             key={r.id}
@@ -327,32 +286,6 @@ export default function UGCReports({ applications = [] }) {
               ))}
             </tbody>
           </table>
-        </div>
-      </div>
-
-      {/* Inter-Rater Consistency Breakdown */}
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-4">
-        <h3 className="text-sm font-bold text-slate-900">Inter-Rater Consistency Breakdown (Cohen's κ)</h3>
-        <div className="space-y-2">
-          {kappa.map((row) => (
-            <div key={row.id} className="flex items-center justify-between p-3 bg-slate-50 rounded-xl text-xs">
-              <span className="font-semibold text-slate-800">{row.p}</span>
-              <div className="flex items-center gap-3">
-                <span className="font-mono font-bold text-slate-900">κ = {row.k}</span>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                    row.k >= 0.75
-                      ? "bg-emerald-100 text-emerald-700"
-                      : row.k >= 0.6
-                        ? "bg-amber-100 text-amber-700"
-                        : "bg-red-100 text-red-700"
-                  }`}
-                >
-                  {row.l}
-                </span>
-              </div>
-            </div>
-          ))}
         </div>
       </div>
     </div>

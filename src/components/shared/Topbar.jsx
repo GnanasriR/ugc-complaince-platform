@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { Search, Bell, User, Key, CheckCheck, LogOut, ShieldCheck, Sparkles, ChevronRight } from "lucide-react";
-import { useAuth } from "../../context/AuthContext";
+import { Search, Bell, User, CheckCheck, LogOut, ChevronRight } from "lucide-react";
+import { useAuth } from "../../context/useAuth";
 import { getNotifications, markNotificationsAsRead } from "../../utils/notifications";
 
 export default function Topbar({ active, onProfile, onNotifications, unread, gradient }) {

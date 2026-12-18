@@ -5,7 +5,9 @@ export function getRequiredAnnexuresList() {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   return [
     { id: "chk-1", name: "Faculty Register (Annexure I)", item: "Faculty Register (Annexure I)", done: false },
@@ -20,10 +22,9 @@ export function getRequiredAnnexuresList() {
 }
 
 export function updateRequiredAnnexuresFromNorms(activeNorms = {}) {
-  const appType = activeNorms.applicationType || "GENERAL_REGULATIONS";
   const filename = activeNorms.filename || "Uploaded Regulatory PDF";
 
-  let newChecklist = [];
+  let newChecklist;
 
   if (activeNorms.requiredDocumentChecklist && Array.isArray(activeNorms.requiredDocumentChecklist) && activeNorms.requiredDocumentChecklist.length > 0) {
     newChecklist = activeNorms.requiredDocumentChecklist.map((item, idx) => ({
@@ -39,7 +40,9 @@ export function updateRequiredAnnexuresFromNorms(activeNorms = {}) {
 
   try {
     localStorage.setItem("ugc_db_required_annexures", JSON.stringify(newChecklist));
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   window.dispatchEvent(new CustomEvent("ugc_required_docs_updated", { detail: { activeNorms, newChecklist } }));
   return newChecklist;
@@ -55,7 +58,9 @@ export function getAppUploadedDocs(appId) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   // 2. Check ugc_vault_items_${appId} saved by InstDocVault.jsx
   try {
@@ -75,7 +80,9 @@ export function getAppUploadedDocs(appId) {
         }
       }
     }
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   // 3. Check global ugc_doc_vault_items
   try {
@@ -95,7 +102,9 @@ export function getAppUploadedDocs(appId) {
         }
       }
     }
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   // 4. Check global uploaded docs store
   try {
@@ -106,7 +115,9 @@ export function getAppUploadedDocs(appId) {
         return parsed[appId];
       }
     }
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   // 5. Pre-seeded sample applications that have pre-existing documents
   const sampleAppsWithDocs = [
@@ -142,7 +153,9 @@ export function saveAppUploadedDoc(appId, docFile) {
   const updated = [...currentDocs, newDocItem];
   try {
     localStorage.setItem(`ugc_uploaded_docs_${appId}`, JSON.stringify(updated));
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   window.dispatchEvent(new CustomEvent("ugc_application_promoted"));
   return updated;

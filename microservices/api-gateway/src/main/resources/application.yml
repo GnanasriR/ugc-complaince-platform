@@ -7,12 +7,13 @@ spring:
       globalcors:
         cors-configurations:
           '[/**]':
-            allowedOrigins:
-              - "http://localhost:5173"
+            allowedOriginPatterns:
+              - "*"
             allowedMethods:
               - GET
               - POST
               - PUT
+              - PATCH
               - DELETE
               - OPTIONS
             allowedHeaders:
@@ -72,6 +73,11 @@ spring:
           filters:
             - JwtAuthGatewayFilter
 
+        - id: python-ai-service
+          uri: ${PYTHON_AI_URI:http://localhost:5000}
+          predicates:
+            - Path=/api/v1/ai/upload-norms,/api/v1/ai/active-norms,/api/v1/ai/extract-nlp,/api/v1/ai/predict-approval,/api/v1/ai/send-email-otp,/api/v1/ai/test-smtp,/api/v1/ai/resolve-norm-for-application
+
         - id: ai-service
           uri: lb://ai-service
           predicates:
@@ -83,7 +89,7 @@ spring:
 eureka:
   client:
     service-url:
-      defaultZone: http://localhost:8761/eureka/
+      defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
 
 jwt:
-  secret: mySuperSecretKeyForUGCProject12345678901234567890
+  secret: ${JWT_SECRET:mySuperSecretKeyForUGCProject12345678901234567890}

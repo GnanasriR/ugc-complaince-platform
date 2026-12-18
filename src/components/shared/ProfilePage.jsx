@@ -1,6 +1,6 @@
 import {
   Building2,
-  Shield,
+  ShieldCheck,
   User,
   Mail,
   Phone,
@@ -11,7 +11,7 @@ import {
   LogOut,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { useAuth } from "../../context/AuthContext";
+import { useAuth } from "../../context/useAuth";
 import PageHeader from "./PageHeader";
 import { getLiveAnomalies } from "../../utils/anomalies";
 

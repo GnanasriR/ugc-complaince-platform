@@ -57,4 +57,10 @@ public class ApplicationController {
     public ResponseEntity<ApplicationResponse> updateStatus(@PathVariable("id") String id, @Valid @RequestBody StatusUpdateRequest request) {
         return ResponseEntity.ok(applicationService.updateStatus(id, request));
     }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> deleteApplication(@PathVariable("id") String id) {
+        applicationService.deleteApplication(id);
+        return ResponseEntity.noContent().build();
+    }
 }

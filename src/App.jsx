@@ -1,7 +1,14 @@
 import { useState, useEffect } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
-import { AuthProvider, useAuth } from "./context/AuthContext";
+import { AuthProvider } from "./context/AuthContext";
+import { useAuth } from "./context/useAuth";
 import { applicationsApi } from "./services/api";
+import {
+  belongsToUser,
+  getDeletedAppIds,
+  getUserApplications,
+  saveUserApplications,
+} from "./utils/institutionStore";
 import HomePage from "./components/home/HomePage";
 import InstitutionApp from "./components/institution/InstitutionApp";
 import UGCApp from "./components/ugc/UGCApp";
@@ -12,13 +19,16 @@ function filterActiveApps(appList) {
   try {
     const savedDeclined = localStorage.getItem("ugc_declined_app_ids");
     if (savedDeclined) declinedIds = JSON.parse(savedDeclined);
-  } catch (e) {}
+  } catch {
+    declinedIds = [];
+  }
+  const deletedIds = new Set(getDeletedAppIds());
 
   return appList.filter((app) => {
     if (!app || !app.id) return false;
-    if (declinedIds.includes(app.id)) return false;
+    if (declinedIds.includes(app.id) || deletedIds.has(app.id)) return false;
     const status = (app.status || "").toLowerCase();
-    if (status.includes("rejected") || status.includes("declined")) return false;
+    if (status.includes("rejected") || status.includes("declined") || status.includes("deleted")) return false;
     return true;
   });
 }
@@ -34,22 +44,8 @@ function MainAppContent() {
 
   const [myApplications, setMyApplications] = useState(() => {
     if (!user) return [];
-    const saved = localStorage.getItem(`ugc_user_my_apps_${user.email}`);
-    const parsed = saved ? JSON.parse(saved) : [];
-    return filterActiveApps(parsed);
+    return getUserApplications(user);
   });
-
-  // Sync myApplications whenever logged-in user changes
-  useEffect(() => {
-    if (user && user.email) {
-      const key = `ugc_user_my_apps_${user.email}`;
-      const saved = localStorage.getItem(key);
-      const parsed = saved ? JSON.parse(saved) : [];
-      setMyApplications(filterActiveApps(parsed));
-    } else {
-      setMyApplications([]);
-    }
-  }, [user?.email]);
 
   // Sync state to localStorage & listen for declination events
   useEffect(() => {
@@ -59,8 +55,7 @@ function MainAppContent() {
 
   useEffect(() => {
     if (user && user.email) {
-      const active = filterActiveApps(myApplications);
-      localStorage.setItem(`ugc_user_my_apps_${user.email}`, JSON.stringify(active));
+      saveUserApplications(user, myApplications);
     }
   }, [myApplications, user]);
 
@@ -72,9 +67,11 @@ function MainAppContent() {
 
     window.addEventListener("storage", handleDeclinedSync);
     window.addEventListener("ugc_application_promoted", handleDeclinedSync);
+    window.addEventListener("ugc_application_deleted", handleDeclinedSync);
     return () => {
       window.removeEventListener("storage", handleDeclinedSync);
       window.removeEventListener("ugc_application_promoted", handleDeclinedSync);
+      window.removeEventListener("ugc_application_deleted", handleDeclinedSync);
     };
   }, []);
 
@@ -87,27 +84,48 @@ function MainAppContent() {
           const normalized = data.map((item) => ({
             id: item.id || item.applicationId || "APP-2025-001",
             name: item.institutionName || item.name || "Institutional Applicant",
+            institutionName: item.institutionName || item.name || "Institutional Applicant",
             type: item.programmeType || item.type || "Engineering",
+            regulatoryBody: item.regulatoryBody,
+            academicYear: item.academicYear,
+            draftPayload: item.draftPayload,
             nlpScore: item.nlpScore ?? 0,
             risk: item.riskTier || item.risk || "Pending",
             mlProb: item.approvalProbability || item.mlProb || 0,
             status: item.status || "New",
             state: item.state || "Karnataka",
+            stage: item.stage,
+            daysElapsed: item.daysElapsed ?? 0,
+            cycle: item.cycle || item.academicYear || "2025–26",
+            submitted: item.submittedAt ? String(item.submittedAt).slice(0, 10) : item.submitted,
+            email: item.email,
           }));
-          setApplications(filterActiveApps(normalized));
+          const activeNormalized = filterActiveApps(normalized);
+          setApplications(activeNormalized);
+          if (user) {
+            const userApps = activeNormalized.filter((a) => belongsToUser(a, user));
+            if (userApps.length > 0) {
+              setMyApplications((prev) => {
+                const map = new Map(prev.map((p) => [p.id, p]));
+                userApps.forEach((ua) => map.set(ua.id, { ...map.get(ua.id), ...ua }));
+                return filterActiveApps(Array.from(map.values()));
+              });
+            }
+          }
         }
       })
       .catch(() => {
         // Fallback silently if backend is offline
       });
-  }, []);
+  }, [user]);
 
   const handleSubmitApplication = (app, myApp) => {
-    const newAppEntry = { ...app, nlpScore: 0, risk: "Pending", mlProb: 0, status: "New" };
-    const newMyAppEntry = { ...myApp, status: "New", nlpScore: 0, stage: "Document Verification", daysElapsed: 0 };
+    const ownerEmail = user?.email || app?.email || "";
+    const newAppEntry = { ...app, email: ownerEmail, nlpScore: 0, risk: "Pending", mlProb: 0, status: "New" };
+    const newMyAppEntry = { ...myApp, email: ownerEmail, status: "New", nlpScore: 0, stage: "Document Verification", daysElapsed: 0 };
 
-    setApplications((prev) => filterActiveApps([newAppEntry, ...prev]));
-    setMyApplications((prev) => filterActiveApps([newMyAppEntry, ...prev]));
+    setApplications((prev) => filterActiveApps([newAppEntry, ...prev.filter((a) => a.id !== newAppEntry.id)]));
+    setMyApplications((prev) => [newMyAppEntry, ...prev.filter((a) => a.id !== newMyAppEntry.id)]);
   };
 
   return (
@@ -133,10 +151,15 @@ function MainAppContent() {
   );
 }
 
+function AppRoutes() {
+  const { user } = useAuth();
+  return <MainAppContent key={user?.email || "guest"} />;
+}
+
 export default function App() {
   return (
     <AuthProvider>
-      <MainAppContent />
+      <AppRoutes />
     </AuthProvider>
   );
 }

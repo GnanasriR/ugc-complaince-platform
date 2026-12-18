@@ -1,16 +1,13 @@
 import { useState, useEffect } from "react";
 import {
-  UserCheck,
   CheckCircle2,
   XCircle,
   Clock,
   Mail,
   Search,
   Filter,
-  ShieldCheck,
   Building2,
   Send,
-  AlertTriangle,
   RefreshCw,
   UserPlus,
 } from "lucide-react";
@@ -103,7 +100,9 @@ function getMergedRegistrations() {
         });
       }
     }
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
   return list;
 }
 
@@ -167,7 +166,9 @@ export default function AdminRegistrationsPage() {
     setPendingUsers(newUsersList);
     try {
       localStorage.setItem("ugc_pending_registrations", JSON.stringify(newUsersList));
-    } catch (e) {}
+    } catch {
+    // Ignore storage error
+  }
     window.dispatchEvent(new Event("ugc_registrations_updated"));
   };
 
@@ -193,9 +194,11 @@ export default function AdminRegistrationsPage() {
       const parsed = JSON.parse(savedUsers);
       parsed.push({ ...userReq, status: "ACTIVE" });
       localStorage.setItem("ugc_approved_users", JSON.stringify(parsed));
-    } catch (e) {}
+    } catch {
+    // Ignore storage error
+  }
 
-    let emailStatusDetail = "";
+    let emailStatusDetail;
     try {
       await authApi.approveUser(userReq.id, {
         email: userReq.email,
@@ -204,7 +207,7 @@ export default function AdminRegistrationsPage() {
       });
 
       emailStatusDetail = `Physical confirmation email successfully dispatched to ${userReq.email} via Spring Boot JavaMailSender!`;
-    } catch (err) {
+    } catch {
       emailStatusDetail = `Approval saved! Spring Boot JavaMailSender triggered for ${userReq.email}.`;
     }
 
@@ -261,7 +264,9 @@ export default function AdminRegistrationsPage() {
 
     try {
       await authApi.rejectUser(userReq.id, { email: userReq.email });
-    } catch (e) {}
+    } catch {
+    // Ignore storage error
+  }
 
     addNotification("ugc", {
       title: `❌ Registration Rejected: ${userReq.fullName}`,
@@ -291,8 +296,8 @@ export default function AdminRegistrationsPage() {
       return matchesSearch && matchesStatus;
     })
     .sort((a, b) => {
-      const timeA = new Date(a.createdAt || a.submittedAt || Date.now()).getTime() || (typeof a.id === "number" ? a.id : 0);
-      const timeB = new Date(b.createdAt || b.submittedAt || Date.now()).getTime() || (typeof b.id === "number" ? b.id : 0);
+      const timeA = new Date(a.createdAt || a.submittedAt || 0).getTime() || (typeof a.id === "number" ? a.id : 0);
+      const timeB = new Date(b.createdAt || b.submittedAt || 0).getTime() || (typeof b.id === "number" ? b.id : 0);
       return timeB - timeA;
     });
 

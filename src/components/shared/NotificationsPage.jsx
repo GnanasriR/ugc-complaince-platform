@@ -37,7 +37,9 @@ export default function NotificationsPage({ portal }) {
     setItems(updated);
     try {
       localStorage.setItem(`ugc_notifications_${portal}`, JSON.stringify(updated));
-    } catch (e) {}
+    } catch {
+      // Ignore storage write failure
+    }
   };
 
   return (

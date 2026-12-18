@@ -21,6 +21,7 @@ public class ApplicationService {
 
     public List<ApplicationResponse> getAllApplications() {
         return applicationRepository.findAll().stream()
+                .filter(app -> app.getStatus() == null || !"DELETED".equalsIgnoreCase(app.getStatus()))
                 .map(this::mapToResponse)
                 .toList();
     }
@@ -123,6 +124,14 @@ public class ApplicationService {
 
         ApplicationEntity saved = applicationRepository.save(app);
         return mapToResponse(saved);
+    }
+
+    public void deleteApplication(String id) {
+        if (!applicationRepository.existsById(id)) {
+            throw new IllegalArgumentException("Application not found: " + id);
+        }
+        documentSlotRepository.deleteByApplicationId(id);
+        applicationRepository.deleteById(id);
     }
 
     private ApplicationResponse mapToResponse(ApplicationEntity entity) {

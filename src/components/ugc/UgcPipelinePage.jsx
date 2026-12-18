@@ -1,32 +1,25 @@
 import { useState, useEffect } from "react";
 import {
   Workflow,
-  FileCheck,
   Sparkles,
   AlertTriangle,
   CheckCircle2,
-  ChevronRight,
   ArrowRight,
   Filter,
   Search,
-  Building2,
   FileText,
   ShieldCheck,
-  RefreshCw,
   Bell,
   Send,
   UserCheck,
   XCircle,
   Lock,
-  Eye,
-  CheckSquare,
   Award,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/useAuth";
 import PageHeader from "../shared/PageHeader";
 import StatusBadge from "../shared/StatusBadge";
-import MiniBar from "../shared/MiniBar";
 import { addNotification } from "../../utils/notifications";
 
 const PIPELINE_STAGES = [
@@ -105,10 +98,13 @@ function getStageForApp(app) {
 // Compute official role strictly from logged-in user profile
 function determineUserRole(user) {
   if (user) {
-    if (user.officialRole) return user.officialRole;
     const email = (user.email || "").toLowerCase();
-    if (email.includes("expert") || email.includes("committee")) return "expert_admin";
+    if (email.includes("expert") || email.includes("committee") || user.role === "ROLE_EXPERT_ADMIN") {
+      return "expert_admin";
+    }
+    if (user.officialRole && user.officialRole !== "admin") return user.officialRole;
     if (email.includes("manager") || email.includes("head") || email.includes("director")) return "manager";
+    if (user.officialRole) return user.officialRole;
   }
   return "evaluator";
 }
@@ -119,7 +115,9 @@ function filterActiveApps(appList) {
   try {
     const savedDeclined = localStorage.getItem("ugc_declined_app_ids");
     if (savedDeclined) declinedIds = JSON.parse(savedDeclined);
-  } catch (e) {}
+  } catch {
+    // Ignore storage error
+  }
 
   return appList.filter((app) => {
     if (!app || !app.id) return false;
@@ -145,7 +143,9 @@ export default function UgcPipelinePage({ applications = [] }) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return filterActiveApps(parsed);
       }
-    } catch (e) {}
+    } catch {
+    // Ignore storage error
+  }
     return filterActiveApps(applications);
   });
 
@@ -167,7 +167,9 @@ export default function UgcPipelinePage({ applications = [] }) {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed)) setAppsList(filterActiveApps(parsed));
         }
-      } catch (e) {}
+      } catch {
+    // Ignore storage error
+  }
     };
 
     window.addEventListener("storage", handleSync);
@@ -212,7 +214,9 @@ export default function UgcPipelinePage({ applications = [] }) {
     setAppsList(updatedApps);
     try {
       localStorage.setItem("ugc_all_apps", JSON.stringify(updatedApps));
-    } catch (e) {}
+    } catch {
+    // Ignore storage error
+  }
 
     // Dispatch Intimation Notice to UGC Feed
     addNotification("ugc", {
@@ -257,14 +261,18 @@ export default function UgcPipelinePage({ applications = [] }) {
         declinedIds.push(declineModalApp.id);
         localStorage.setItem("ugc_declined_app_ids", JSON.stringify(declinedIds));
       }
-    } catch (e) {}
+    } catch {
+    // Ignore storage error
+  }
 
     // Filter out declined application completely from active apps
     const updatedApps = appsList.filter((a) => a.id !== declineModalApp.id);
     setAppsList(updatedApps);
     try {
       localStorage.setItem("ugc_all_apps", JSON.stringify(updatedApps));
-    } catch (e) {}
+    } catch {
+    // Ignore storage error
+  }
 
     // Dispatch Decline Notice to Institution Dashboard
     addNotification("institution", {
