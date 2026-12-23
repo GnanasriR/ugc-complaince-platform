@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/applications")
@@ -39,8 +40,10 @@ public class ApplicationController {
     }
 
     @PostMapping("/{id}/submit")
-    public ResponseEntity<ApplicationResponse> submitApplication(@PathVariable("id") String id) {
-        return ResponseEntity.ok(applicationService.submitApplication(id));
+    public ResponseEntity<ApplicationResponse> submitApplication(
+            @PathVariable("id") String id,
+            @RequestBody(required = false) Map<String, Object> body) {
+        return ResponseEntity.ok(applicationService.submitApplication(id, body));
     }
 
     @PostMapping("/{id}/documents")

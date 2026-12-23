@@ -27,11 +27,35 @@ export default function UGCAnomalies({ applications = [] }) {
       .then((data) => {
         if (Array.isArray(data) && data.length > 0) {
           setAnomalies(data);
+          try {
+            localStorage.setItem("ugc_db_anomalies", JSON.stringify(data));
+          } catch {
+            // Ignore storage write failure
+          }
+
+          const backendResolved = new Set();
+          const backendNotices = {};
           data.forEach((item) => {
-            if (item.status === "RESOLVED" || item.status === "NOTICE_DISPATCHED") {
-              saveResolvedAnomalyId(item.id);
+            const st = String(item?.status || "").trim().toUpperCase();
+            if (st === "RESOLVED" || st === "NOTICE_DISPATCHED") {
+              backendResolved.add(item.id);
+            }
+            if (item.noticeText || item.noticeId) {
+              backendNotices[item.id] = {
+                noticeId: item.noticeId,
+                noticeText: item.noticeText,
+                dispatchedAt: item.noticeDispatchedAt ? String(item.noticeDispatchedAt).slice(0, 10) : "Recent",
+                deadline: item.responseDeadline ? String(item.responseDeadline).slice(0, 10) : "14 days",
+              };
             }
           });
+          setResolved(backendResolved);
+          try {
+            localStorage.setItem("ugc_db_resolved_anomaly_ids", JSON.stringify(Array.from(backendResolved)));
+          } catch {
+            // Ignore storage write failure
+          }
+          setDispatchedNotices((prev) => ({ ...prev, ...backendNotices }));
         } else {
           setAnomalies(getLiveAnomalies());
         }
@@ -41,7 +65,6 @@ export default function UGCAnomalies({ applications = [] }) {
       });
 
     const handleUpdate = () => {
-      setAnomalies(getLiveAnomalies());
       setResolved(getResolvedAnomalyIds());
       setDispatchedNotices(getDispatchedNotices());
     };
@@ -56,36 +79,85 @@ export default function UGCAnomalies({ applications = [] }) {
     );
   };
 
-  const handleDispatchNoticeSubmit = () => {
+  const handleDispatchNoticeSubmit = async () => {
     if (!noticeModalAnomaly) return;
     const anomalyId = noticeModalAnomaly.id;
 
-    const noticeData = {
-      dispatchedAt: new Date().toLocaleDateString(),
-      deadline: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toLocaleDateString(),
-      noticeText,
-    };
-
-    anomalyApi
-      .dispatchNotice(anomalyId, noticeText)
-      .then((res) => {
-        console.log("[Notice Dispatch Success]", res);
-      })
-      .catch((e) => console.warn("[Notice Dispatch]", e.message));
-
-    saveDispatchedNotice(anomalyId, noticeData);
-    saveResolvedAnomalyId(anomalyId);
-
-    setDispatchedNotices(getDispatchedNotices());
-    setResolved(getResolvedAnomalyIds());
-    setNoticeModalAnomaly(null);
+    try {
+      const res = await anomalyApi.dispatchNotice(anomalyId, noticeText);
+      const noticeData = {
+        noticeId: res?.noticeId,
+        dispatchedAt: res?.dispatchedAt ? String(res.dispatchedAt).slice(0, 10) : new Date().toLocaleDateString(),
+        deadline: res?.deadline || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toLocaleDateString(),
+        noticeText,
+      };
+      saveDispatchedNotice(anomalyId, noticeData);
+      saveResolvedAnomalyId(anomalyId);
+      setAnomalies((prev) => {
+        const updated = prev.map((a) => (a.id === anomalyId ? { ...a, status: "NOTICE_DISPATCHED" } : a));
+        try {
+          localStorage.setItem("ugc_db_anomalies", JSON.stringify(updated));
+        } catch {
+          // Ignore storage write failure
+        }
+        return updated;
+      });
+      setDispatchedNotices(getDispatchedNotices());
+      setResolved(getResolvedAnomalyIds());
+      setNoticeModalAnomaly(null);
+    } catch (e) {
+      console.warn("[Notice Dispatch]", e.message);
+      alert(`Failed to dispatch notice to database: ${e.message}`);
+    }
   };
 
-  const handleReopenAnomaly = (anomalyId) => {
-    removeResolvedAnomalyId(anomalyId);
-    removeDispatchedNotice(anomalyId);
-    setResolved(getResolvedAnomalyIds());
-    setDispatchedNotices(getDispatchedNotices());
+  const handleResolveAnomaly = async (anomalyId) => {
+    try {
+      const res = await anomalyApi.resolve(anomalyId);
+      if (res && res.resolved === false) {
+        alert(`Failed to resolve anomaly in database: ${res.message || "Record not found"}`);
+        return;
+      }
+      setAnomalies((prev) => {
+        const updated = prev.map((a) => (a.id === anomalyId ? { ...a, status: "RESOLVED" } : a));
+        try {
+          localStorage.setItem("ugc_db_anomalies", JSON.stringify(updated));
+        } catch {
+          // Ignore storage write failure
+        }
+        return updated;
+      });
+      setResolved(getResolvedAnomalyIds());
+    } catch (e) {
+      console.warn("[Anomaly Resolve]", e.message);
+      alert(`Failed to resolve anomaly in database: ${e.message}`);
+    }
+  };
+
+  const handleReopenAnomaly = async (anomalyId) => {
+    try {
+      const res = await anomalyApi.reopen(anomalyId);
+      if (res && res.reopened === false) {
+        alert(`Failed to reopen anomaly in database: ${res.message || "Record not found"}`);
+        return;
+      }
+      removeResolvedAnomalyId(anomalyId);
+      removeDispatchedNotice(anomalyId);
+      setAnomalies((prev) => {
+        const updated = prev.map((a) => (a.id === anomalyId ? { ...a, status: "ACTIVE" } : a));
+        try {
+          localStorage.setItem("ugc_db_anomalies", JSON.stringify(updated));
+        } catch {
+          // Ignore storage write failure
+        }
+        return updated;
+      });
+      setResolved(getResolvedAnomalyIds());
+      setDispatchedNotices(getDispatchedNotices());
+    } catch (e) {
+      console.warn("[Anomaly Reopen]", e.message);
+      alert(`Failed to reopen anomaly in database: ${e.message}`);
+    }
   };
 
   // Filter anomalies based on selected application ID and search query
@@ -333,10 +405,7 @@ export default function UGCAnomalies({ applications = [] }) {
                         Dispatch Notice
                       </button>
                       <button
-                        onClick={() => {
-                          saveResolvedAnomalyId(a.id);
-                          setResolved(getResolvedAnomalyIds());
-                        }}
+                        onClick={() => handleResolveAnomaly(a.id)}
                         className="text-xs text-slate-500 hover:text-slate-800 py-1 font-semibold cursor-pointer"
                       >
                         Dismiss / Resolve

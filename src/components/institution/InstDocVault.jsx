@@ -75,6 +75,41 @@ export default function InstDocVault({ myApplications = [] }) {
     return () => window.removeEventListener("ugc_required_docs_updated", handleDocsUpdate);
   }, []);
 
+  // Sync uploaded documents from backend MongoDB whenever selected application changes
+  useEffect(() => {
+    if (!effectiveAppId) return;
+    let cancelled = false;
+    applicationsApi
+      .getDocuments(effectiveAppId)
+      .then((remoteDocs) => {
+        if (cancelled || !Array.isArray(remoteDocs) || remoteDocs.length === 0) return;
+        setItems((prev) => {
+          const base = prev.length > 0 ? prev : loadVaultItemsForApp(effectiveAppId);
+          return base.map((item) => {
+            const match = remoteDocs.find(
+              (d) =>
+                (d.slotName && (d.slotName === item.name || d.slotName === item.item)) ||
+                (d.fileName && d.fileName === item.fileName)
+            );
+            if (!match) return item;
+            return {
+              ...item,
+              done: true,
+              fileName: match.fileName || item.fileName,
+              fileSizeMb: match.fileSize ? (match.fileSize / (1024 * 1024)).toFixed(2) : item.fileSizeMb,
+              fileHash: match.fileHash || item.fileHash,
+              uploadedAt: match.uploadedAt ? String(match.uploadedAt).slice(0, 19).replace("T", " ") : item.uploadedAt,
+              aiVerified: true,
+            };
+          });
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveAppId]);
+
   // Persist items per application whenever state updates
   useEffect(() => {
     if (!effectiveAppId) return;
@@ -130,15 +165,17 @@ export default function InstDocVault({ myApplications = [] }) {
     }
 
     // Save to Database via microservice API
-    applicationsApi
-      .uploadDocument(effectiveAppId, {
+    try {
+      await applicationsApi.uploadDocument(effectiveAppId, {
         slotName: targetItem?.name || targetItem?.item || "Annexure Document",
         fileName: file.name,
         fileSize: file.size,
         fileHash: hash,
-        fileType: file.type || "application/pdf",
-      })
-      .catch(() => {});
+        fileType: ext.toUpperCase(),
+      });
+    } catch (err) {
+      setUploadMessage(`Saved locally, but failed to persist '${file.name}' to database: ${err.message}`);
+    }
 
     // Trigger AI Re-Evaluation, Pipeline Promotion to TOP, and Notifications on BOTH Dashboards!
     const fileInfo = { name: file.name, sizeMb, hash };

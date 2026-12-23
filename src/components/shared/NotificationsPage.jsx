@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { CheckCheck, Trash2, Bell, Sparkles, FileText, Upload, AlertTriangle, CheckCircle2, MessageSquare } from "lucide-react";
 import { getNotifications, markNotificationsAsRead } from "../../utils/notifications";
+import { notificationsApi } from "../../services/api";
 import PageHeader from "./PageHeader";
 
 const ICON_MAP = {
@@ -13,32 +14,76 @@ const ICON_MAP = {
   Bell,
 };
 
+function mapBackendNotification(n) {
+  return {
+    id: n.id,
+    title: n.title,
+    desc: n.description || n.desc || "",
+    tone: n.tone || "bg-emerald-100 text-emerald-700",
+    iconName: n.iconName || "Bell",
+    time: n.timeAgo || (n.createdAt ? String(n.createdAt).slice(0, 19).replace("T", " ") : "Recent"),
+    unread: Boolean(n.unread),
+  };
+}
+
 export default function NotificationsPage({ portal }) {
   const [items, setItems] = useState(() => getNotifications(portal));
+  const roleKey = String(portal || "institution").toUpperCase().includes("UGC") ? "UGC" : "INSTITUTION";
 
   useEffect(() => {
+    let cancelled = false;
+    notificationsApi
+      .getAll(roleKey)
+      .then((data) => {
+        if (!cancelled && Array.isArray(data) && data.length > 0) {
+          const mapped = data.map(mapBackendNotification);
+          setItems(mapped);
+          try {
+            localStorage.setItem(`ugc_notifications_${portal}`, JSON.stringify(mapped));
+          } catch {
+            // Ignore storage write failure
+          }
+        }
+      })
+      .catch(() => {});
+
     const handleUpdate = () => {
       setItems(getNotifications(portal));
     };
 
     window.addEventListener("ugc_notification_added", handleUpdate);
-    return () => window.removeEventListener("ugc_notification_added", handleUpdate);
-  }, [portal]);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("ugc_notification_added", handleUpdate);
+    };
+  }, [portal, roleKey]);
 
   const unread = items.filter((n) => n.unread).length;
 
-  const handleMarkAllRead = () => {
-    const updated = markNotificationsAsRead(portal);
-    setItems(updated);
+  const handleMarkAllRead = async () => {
+    try {
+      await notificationsApi.markAllRead(roleKey);
+      const updated = markNotificationsAsRead(portal);
+      setItems(updated);
+    } catch (err) {
+      console.warn("[Notifications markAllRead]", err.message);
+      alert(`Failed to mark notifications as read in database: ${err.message}`);
+    }
   };
 
-  const handleRemoveItem = (id) => {
-    const updated = items.filter((x) => x.id !== id);
-    setItems(updated);
+  const handleRemoveItem = async (id) => {
     try {
-      localStorage.setItem(`ugc_notifications_${portal}`, JSON.stringify(updated));
-    } catch {
-      // Ignore storage write failure
+      await notificationsApi.remove(id);
+      const updated = items.filter((x) => x.id !== id);
+      setItems(updated);
+      try {
+        localStorage.setItem(`ugc_notifications_${portal}`, JSON.stringify(updated));
+      } catch {
+        // Ignore storage write failure
+      }
+    } catch (err) {
+      console.warn("[Notifications delete]", err.message);
+      alert(`Failed to delete notification in database: ${err.message}`);
     }
   };
 

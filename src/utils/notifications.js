@@ -1,6 +1,42 @@
 import { NOTIFICATIONS } from "../data";
 import { saveOrUpdateAppAnalysisReport } from "./reportsDb";
 
+function syncBackendNotification(role, notification) {
+  const token = localStorage.getItem("ugc_auth_token");
+  return fetch("/api/v1/notifications", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: token.startsWith("Bearer ") ? token : `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({
+      role: role.toUpperCase().includes("UGC") ? "UGC" : "INSTITUTION",
+      title: notification.title,
+      description: notification.desc || notification.description || "",
+      tone: notification.tone || "bg-emerald-100 text-emerald-700",
+      iconName: notification.iconName || "Bell",
+      timeAgo: notification.time || "Just now",
+      unread: true,
+    }),
+  }).catch((err) => {
+    console.warn("[Notification DB sync]", err.message);
+  });
+}
+
+function syncBackendAppStatus(appId, patch) {
+  const token = localStorage.getItem("ugc_auth_token");
+  return fetch(`/api/v1/applications/${encodeURIComponent(appId)}/status`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: token.startsWith("Bearer ") ? token : `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(patch),
+  }).catch((err) => {
+    console.warn("[App status DB sync]", err.message);
+  });
+}
+
 export function addNotification(portal, notification) {
   try {
     const key = `ugc_notifications_${portal}`;
@@ -24,6 +60,9 @@ export function addNotification(portal, notification) {
 
     items = [newEntry, ...items];
     localStorage.setItem(key, JSON.stringify(items));
+
+    // Persist notification to backend notification-service MongoDB
+    syncBackendNotification(portal, newEntry);
 
     // Dispatch a custom browser event so active components update unread counts and UI immediately
     window.dispatchEvent(
@@ -133,6 +172,17 @@ export function reEvaluateAndPromoteApplication(appId, fileInfo, updatedItems) {
     // Promote to index 0 (THE VERY TOP OF THE APPLICATION PIPELINE LIST)!
     apps.unshift(reEvaluatedApp);
     localStorage.setItem("ugc_all_apps", JSON.stringify(apps));
+
+    // Persist re-evaluated scores, status, and priority flag to application-service MongoDB
+    syncBackendAppStatus(appId, {
+      status: reEvaluatedApp.status,
+      stage: "AI Verification Complete",
+      nlpScore: newNlpScore,
+      mlProb: newMlProb,
+      risk: reEvaluatedApp.risk,
+      isTopPriority: true,
+      notes: reEvaluatedApp.reEvaluationNote,
+    });
 
     // Persist & Update Database Analysis Report Record for this Application
     saveOrUpdateAppAnalysisReport(appId, {

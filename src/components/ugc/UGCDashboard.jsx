@@ -9,6 +9,7 @@ import {
   Activity,
   RefreshCw,
   Sparkles,
+  XCircle,
 } from "lucide-react";
 import {
   AreaChart,
@@ -24,8 +25,8 @@ import {
 } from "recharts";
 import { getAppUploadedDocs } from "../../utils/appDocs";
 
-function filterActiveApps(appList) {
-  if (!Array.isArray(appList)) return [];
+function isRejectedApp(app) {
+  if (!app || !app.id) return false;
   let declinedIds = [];
   try {
     const savedDeclined = localStorage.getItem("ugc_declined_app_ids");
@@ -33,15 +34,25 @@ function filterActiveApps(appList) {
   } catch {
     // Ignore storage error
   }
+  if (declinedIds.includes(app.id)) return true;
+  const status = (app.status || "").toLowerCase();
+  return status.includes("rejected") || status.includes("declined");
+}
 
-  return appList.filter((app) => {
-    if (!app || !app.id) return false;
-    if (declinedIds.includes(app.id)) return false;
-    const status = (app.status || "").toLowerCase();
-    if (status === "draft" || status.includes("draft")) return false;
-    if (status.includes("rejected") || status.includes("declined")) return false;
-    return true;
-  });
+function isDraftOrDeletedApp(app) {
+  if (!app || !app.id) return true;
+  const status = (app.status || "").toLowerCase();
+  return status === "draft" || status.includes("draft") || status.includes("deleted");
+}
+
+function filterActiveApps(appList) {
+  if (!Array.isArray(appList)) return [];
+  return appList.filter((app) => !isDraftOrDeletedApp(app) && !isRejectedApp(app));
+}
+
+function filterRejectedApps(appList) {
+  if (!Array.isArray(appList)) return [];
+  return appList.filter((app) => !isDraftOrDeletedApp(app) && isRejectedApp(app));
 }
 
 function getRealNlpScore(app) {
@@ -62,13 +73,21 @@ function getRealNlpScore(app) {
   return typeof app.nlpScore === "number" ? app.nlpScore : 0;
 }
 
-function readStoredLiveApps() {
+function readAllStoredNonDraftApps() {
   try {
     const saved = localStorage.getItem("ugc_all_apps");
-    return saved ? filterActiveApps(JSON.parse(saved)) : [];
+    return saved ? JSON.parse(saved).filter((a) => !isDraftOrDeletedApp(a)) : [];
   } catch {
     return [];
   }
+}
+
+function readStoredLiveApps() {
+  return filterActiveApps(readAllStoredNonDraftApps());
+}
+
+function readStoredRejectedApps() {
+  return filterRejectedApps(readAllStoredNonDraftApps());
 }
 
 function readStoredLiveAnomalies(apps) {
@@ -166,14 +185,21 @@ export default function UGCDashboard({ applications = [] }) {
     const stored = readStoredLiveApps();
     return stored.length > 0 ? stored : filterActiveApps(applications);
   });
+  const [rejectedApps, setRejectedApps] = useState(() => {
+    const stored = readStoredRejectedApps();
+    return stored.length > 0 ? stored : filterRejectedApps(applications);
+  });
   const [liveAnomalies, setLiveAnomalies] = useState(() => readStoredLiveAnomalies(readStoredLiveApps()));
   const [lastRefreshed, setLastRefreshed] = useState(() => new Date());
   const [syncing, setSyncing] = useState(false);
 
   const syncLocalState = useCallback(() => {
-    const stored = readStoredLiveApps();
-    const nextApps = stored.length > 0 ? stored : filterActiveApps(applications);
+    const storedActive = readStoredLiveApps();
+    const storedRejected = readStoredRejectedApps();
+    const nextApps = storedActive.length > 0 ? storedActive : filterActiveApps(applications);
+    const nextRejected = storedRejected.length > 0 ? storedRejected : filterRejectedApps(applications);
     setLiveApps(nextApps);
+    setRejectedApps(nextRejected);
     setLiveAnomalies(readStoredLiveAnomalies(nextApps));
     setLastRefreshed(new Date());
   }, [applications]);
@@ -186,6 +212,7 @@ export default function UGCDashboard({ applications = [] }) {
       ]);
 
       let nextApps = readStoredLiveApps();
+      let nextRejected = readStoredRejectedApps();
       if (appsResp.status === "fulfilled" && Array.isArray(appsResp.value) && appsResp.value.length > 0) {
         const normalized = appsResp.value.map((item) => ({
           id: item.id || item.applicationId,
@@ -194,26 +221,38 @@ export default function UGCDashboard({ applications = [] }) {
           nlpScore: item.nlpScore ?? 0,
           risk: item.riskTier || item.risk || "Pending",
           mlProb: item.approvalProbability ?? item.mlProb ?? 0,
-          status: item.status || "New",
+          status: item.status || "SUBMITTED",
+          stage: item.stage,
+          notes: item.notes,
+          isTopPriority: item.isTopPriority,
+          email: item.email,
           state: item.state || "",
           daysElapsed: item.daysElapsed ?? 0,
           submittedAt: item.submittedAt || item.submitted || item.createdAt,
         }));
-        nextApps = filterActiveApps(normalized);
-      } else if (nextApps.length === 0) {
+        const allNonDraft = normalized.filter((a) => !isDraftOrDeletedApp(a));
+        nextApps = filterActiveApps(allNonDraft);
+        nextRejected = filterRejectedApps(allNonDraft);
+        try {
+          localStorage.setItem("ugc_all_apps", JSON.stringify(allNonDraft));
+        } catch {
+          // Ignore storage write failure
+        }
+      } else if (nextApps.length === 0 && nextRejected.length === 0) {
         nextApps = filterActiveApps(applications);
+        nextRejected = filterRejectedApps(applications);
       }
       setLiveApps(nextApps);
+      setRejectedApps(nextRejected);
 
       if (anomaliesResp.status === "fulfilled" && Array.isArray(anomaliesResp.value) && anomaliesResp.value.length > 0) {
-        let resolvedIds = new Set();
-        try {
-          const savedResolved = localStorage.getItem("ugc_db_resolved_anomaly_ids");
-          if (savedResolved) resolvedIds = new Set(JSON.parse(savedResolved));
-        } catch {
-          // Ignore storage error
-        }
-        setLiveAnomalies(anomaliesResp.value.filter((a) => a && !resolvedIds.has(a.id)));
+        setLiveAnomalies(
+          anomaliesResp.value.filter((a) => {
+            if (!a) return false;
+            const st = String(a.status || "").toUpperCase();
+            return st !== "RESOLVED" && st !== "NOTICE_DISPATCHED";
+          })
+        );
       } else {
         setLiveAnomalies(readStoredLiveAnomalies(nextApps));
       }
@@ -252,14 +291,20 @@ export default function UGCDashboard({ applications = [] }) {
 
   const sortedAppsForDashboard = [...liveApps].sort((a, b) => {
     const getWeight = (app) => {
+      if (app.isTopPriority) return 6;
       const st = (app.status || "").toLowerCase();
-      if (st.includes("approved") || st.includes("granted")) return 5;
-      if (st.includes("committee") || st.includes("pending grant") || st.includes("expert")) return 4;
-      if (st.includes("flagged") || st.includes("discrepancy")) return 3;
-      if (st.includes("re-evaluated") || st.includes("ai verified")) return 2;
-      return 1;
+      if (st.includes("re-evaluated") || st.includes("ai verified")) return 5;
+      if (st.includes("submitted") || st === "new" || st.includes("documents_uploaded")) return 4;
+      if (st.includes("flagged") || st.includes("discrepancy") || st.includes("escalated")) return 3;
+      if (st.includes("committee") || st.includes("pending grant") || st.includes("expert") || st.includes("under review")) return 2;
+      if (st.includes("approved") || st.includes("granted")) return 1;
+      return 3;
     };
-    return getWeight(b) - getWeight(a);
+    const weightDiff = getWeight(b) - getWeight(a);
+    if (weightDiff !== 0) return weightDiff;
+    const tA = new Date(a.submittedAt || a.submitted || 0).getTime() || 0;
+    const tB = new Date(b.submittedAt || b.submitted || 0).getTime() || 0;
+    return tB - tA;
   });
 
   // Real-time KPI calculations
@@ -326,7 +371,9 @@ export default function UGCDashboard({ applications = [] }) {
           {
             label: "Total Applications",
             value: String(totalAppsCount),
-            sub: totalAppsCount > 0 ? `${approvedCount} Approved · ${totalAppsCount - approvedCount} Active` : "0 Active",
+            sub: totalAppsCount > 0 || rejectedApps.length > 0
+              ? `${approvedCount} Approved · ${totalAppsCount - approvedCount} Active${rejectedApps.length > 0 ? ` · ${rejectedApps.length} Rejected` : ""}`
+              : "0 Active",
             icon: FileText,
             dir: totalAppsCount > 0 ? "up" : "flat",
           },
@@ -419,7 +466,7 @@ export default function UGCDashboard({ applications = [] }) {
                 </td>
               </tr>
             ) : (
-              sortedAppsForDashboard.slice(0, 5).map((app, index) => {
+              sortedAppsForDashboard.map((app, index) => {
                 const realNlpScore = getRealNlpScore(app);
                 const hasDocs = getAppUploadedDocs(app.id).length > 0 || realNlpScore > 0;
                 return (
@@ -480,6 +527,66 @@ export default function UGCDashboard({ applications = [] }) {
             )}
           </tbody>
         </table>
+      </div>
+
+      {/* Separate Rejected Applications Card */}
+      <div className="bg-white border border-red-200 rounded-2xl shadow-sm overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-red-200 flex items-center justify-between bg-red-50/70">
+          <div className="flex items-center gap-2">
+            <XCircle size={16} className="text-red-600" />
+            <h3 className="text-sm font-bold text-red-900">Rejected Applications</h3>
+          </div>
+          <span className="text-xs text-red-800 font-mono font-bold bg-red-100 border border-red-200 px-2.5 py-0.5 rounded-full">
+            {rejectedApps.length} Rejected
+          </span>
+        </div>
+
+        {rejectedApps.length === 0 ? (
+          <div className="px-5 py-6 text-center text-xs text-slate-400">
+            No rejected applications.
+          </div>
+        ) : (
+          <table className="w-full">
+            <thead>
+              <tr className="border-b border-red-100 text-left bg-red-50/30">
+                <th className="text-[10px] text-red-700 font-semibold uppercase tracking-wider px-4 py-2.5 pl-5">
+                  Application ID
+                </th>
+                <th className="text-[10px] text-red-700 font-semibold uppercase tracking-wider px-4 py-2.5">
+                  Institution Name
+                </th>
+                <th className="text-[10px] text-red-700 font-semibold uppercase tracking-wider px-4 py-2.5">
+                  Type
+                </th>
+                <th className="text-[10px] text-red-700 font-semibold uppercase tracking-wider px-4 py-2.5">
+                  Stage
+                </th>
+                <th className="text-[10px] text-red-700 font-semibold uppercase tracking-wider px-4 py-2.5">
+                  Reason / Remarks
+                </th>
+                <th className="text-[10px] text-red-700 font-semibold uppercase tracking-wider px-4 py-2.5 pr-5">
+                  Status
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rejectedApps.map((app) => (
+                <tr key={app.id} className="border-b border-red-50 hover:bg-red-50/40 transition-colors">
+                  <td className="px-4 py-3 pl-5 font-mono text-xs font-bold text-red-800">{app.id}</td>
+                  <td className="px-4 py-3 text-xs font-bold text-slate-900">{app.name}</td>
+                  <td className="px-4 py-3 text-xs text-slate-600">{app.type}</td>
+                  <td className="px-4 py-3 text-xs text-slate-600">{app.stage || "Declined / Rejected"}</td>
+                  <td className="px-4 py-3 text-xs text-red-700">{app.notes || "Did not meet regulatory benchmarks"}</td>
+                  <td className="px-4 py-3 pr-5">
+                    <span className="text-[11px] font-bold text-red-800 bg-red-100 border border-red-200 px-2.5 py-1 rounded-full">
+                      {app.status || "REJECTED"}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
 
       <div className="grid grid-cols-3 gap-4">

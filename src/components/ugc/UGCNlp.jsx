@@ -260,10 +260,19 @@ export default function UGCNlp({ applications, appId }) {
         })
         .catch(() => {});
 
-      // Background async fetch from backend with silent error handling
+      // Background async fetch from backend with auth headers and graceful error handling
       const loadNorms = async () => {
+        const token = localStorage.getItem("ugc_auth_token");
+        const aiApiKey = localStorage.getItem("ugc_ai_api_key") || "UGC-COMPLIANCE-AI-SECRET-KEY-2025";
+        const authHeaders = {
+          "X-AI-API-Key": aiApiKey,
+          ...(token ? { Authorization: token.startsWith("Bearer ") ? token : `Bearer ${token}` } : {}),
+        };
+
         try {
-          const aiResp = await fetch(`/api/v1/ai/active-norms?applicationId=${currentId}`);
+          const aiResp = await fetch(`/api/v1/ai/active-norms?applicationId=${encodeURIComponent(currentId)}`, {
+            headers: authHeaders,
+          });
           if (aiResp.ok) {
             const aiData = await aiResp.json();
             if (aiData && aiData.activeNorms && aiData.activeNorms.filename) {
@@ -276,7 +285,9 @@ export default function UGCNlp({ applications, appId }) {
         }
 
         try {
-          const springResp = await fetch(`/api/v1/nlp/norms/active/application/${currentId}`);
+          const springResp = await fetch(`/api/v1/nlp/norms/active/application/${encodeURIComponent(currentId)}`, {
+            headers: authHeaders,
+          });
           if (springResp.ok) {
             const springData = await springResp.json();
             if (springData && springData.filename && springData.filename !== "No_Norms_Uploaded_Yet.pdf") {
@@ -309,8 +320,14 @@ export default function UGCNlp({ applications, appId }) {
       formData.append("file", file);
       formData.append("applicationId", targetAppId);
 
+      const token = localStorage.getItem("ugc_auth_token");
+      const aiApiKey = localStorage.getItem("ugc_ai_api_key") || "UGC-COMPLIANCE-AI-SECRET-KEY-2025";
       const resp = await fetch("/api/v1/ai/upload-norms", {
         method: "POST",
+        headers: {
+          "X-AI-API-Key": aiApiKey,
+          ...(token ? { Authorization: token.startsWith("Bearer ") ? token : `Bearer ${token}` } : {}),
+        },
         body: formData,
       });
       if (resp.ok) {
@@ -319,53 +336,9 @@ export default function UGCNlp({ applications, appId }) {
           setActiveNormDoc(data.activeNorms);
 
           // Bulk re-evaluate applications against newly uploaded PDF regulatory norms!
+          // Note: python-ai-service /api/v1/ai/upload-norms already persists the norm to Spring Boot nlp-service.
           reEvaluateAllApplicationsWithNorms(data.activeNorms);
           updateRequiredAnnexuresFromNorms(data.activeNorms);
-
-          try {
-            fetch("http://localhost:8082/api/v1/nlp/norms", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                applicationId: targetAppId,
-                filename: file.name,
-                applicationType: data.applicationType || "GENERAL_REGULATIONS",
-                fileSize: data.fileSize || file.size,
-                fileHash: data.fileHash || "",
-                fileBase64: data.fileBase64 || "",
-                fullExtractedText: data.fullExtractedText || "",
-                rawTextSnippet: data.extractedTextSnippet || "",
-                summary: data.activeNorms?.summary || `Custom Regulatory Norm Document parsed from ${file.name}`,
-                extractedNormEntities: data.extractedEntities || [],
-                normParametersMap: data.normParametersMap || {},
-                requiredDocumentChecklist: data.requiredDocumentChecklist || [],
-                status: "ACTIVE",
-              }),
-            }).catch(() => {
-              // Fallback to relative proxy
-              fetch("/api/v1/nlp/norms", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  applicationId: targetAppId,
-                  filename: file.name,
-                  applicationType: data.applicationType || "GENERAL_REGULATIONS",
-                  fileSize: data.fileSize || file.size,
-                  fileHash: data.fileHash || "",
-                  fileBase64: data.fileBase64 || "",
-                  fullExtractedText: data.fullExtractedText || "",
-                  rawTextSnippet: data.extractedTextSnippet || "",
-                  summary: data.activeNorms?.summary || `Custom Regulatory Norm Document parsed from ${file.name}`,
-                  extractedNormEntities: data.extractedEntities || [],
-                  normParametersMap: data.normParametersMap || {},
-                  requiredDocumentChecklist: data.requiredDocumentChecklist || [],
-                  status: "ACTIVE",
-                }),
-              }).catch(() => {});
-            });
-          } catch {
-    // Ignore storage/sync error
-  }
         }
       }
     } catch {
@@ -422,7 +395,7 @@ export default function UGCNlp({ applications, appId }) {
       );
     }
 
-    const report = liveParams || buildAppReport(selectedApp);
+    const report = liveParams || buildAppReport(selectedApp, appDocs);
     const mismatches = report.filter((p) => isMismatchStatus(p.status)).length;
     const uncertain = report.filter((p) => isUncertainStatus(p.status)).length;
     const passes = report.filter((p) => isPassStatus(p.status)).length;
@@ -448,11 +421,14 @@ export default function UGCNlp({ applications, appId }) {
         {(() => {
           const uploadedVaultDocs = getAppUploadedDocs(selectedApp.id);
           const defaultAnnexures = [
-            { name: "Annexure_I_Faculty_Cadre_Register.pdf", size: 1450000, uploadedAt: "2025-08-10", hash: "A8F5F167F44F4964E6C998DEE827110C" },
-            { name: "Annexure_II_Land_Ownership_Title_Deed.pdf", size: 2890000, uploadedAt: "2025-08-10", hash: "7C901BF3E8A1D2C9014E7B8A91D0E4F1" },
-            { name: "Annexure_III_Fire_Department_Safety_NOC.pdf", size: 840000, uploadedAt: "2025-08-11", hash: "91D0E4F18A5C702E4F901D11B2C3D4E5" },
-            { name: "Annexure_IV_Corpus_Fund_Fixed_Deposit_Slip.pdf", size: 620000, uploadedAt: "2025-08-11", hash: "E5F1A2B3C4D5E6F70123456789ABCDEF" },
-            { name: "Annexure_V_Audited_Balance_Sheet.pdf", size: 3100000, uploadedAt: "2025-08-12", hash: "123456789ABCDEF0123456789ABCDEF0" }
+            { name: "Annexure_I_Faculty_Register.pdf", size: 1450000, uploadedAt: "2025-08-10", hash: "A8F5F167F44F4964E6C998DEE827110C" },
+            { name: "Annexure_II_Fee_Structure_and_Salary_Payroll.pdf", size: 1620000, uploadedAt: "2025-08-10", hash: "3B44C12E8A1D2C9014E7B8A91D0E4F12" },
+            { name: "Annexure_III_Land_Ownership_Title_Deed_and_Site_NOC.pdf", size: 2890000, uploadedAt: "2025-08-10", hash: "7C901BF3E8A1D2C9014E7B8A91D0E4F1" },
+            { name: "Annexure_IV_Building_Plan_and_Safety_Clearance.pdf", size: 2150000, uploadedAt: "2025-08-11", hash: "5E12F8A1C4D5E6F70123456789ABCD11" },
+            { name: "Annexure_V_Library_Register_and_Digital_Journals.pdf", size: 1180000, uploadedAt: "2025-08-11", hash: "9A1B2C3D4E5F60718293A4B5C6D7E8F9" },
+            { name: "Annexure_VI_Laboratory_Inventory_and_Equipment_Log.pdf", size: 1740000, uploadedAt: "2025-08-11", hash: "4F3E2D1C0B9A87654321FEDCBA098765" },
+            { name: "Annexure_VII_Fire_Safety_NOC_and_Municipal_Clearance.pdf", size: 840000, uploadedAt: "2025-08-12", hash: "91D0E4F18A5C702E4F901D11B2C3D4E5" },
+            { name: "Annexure_VIII_Audited_Financial_Report_and_Corpus_Deposit.pdf", size: 3100000, uploadedAt: "2025-08-12", hash: "123456789ABCDEF0123456789ABCDEF0" }
           ];
           const displayDocs = uploadedVaultDocs.length > 0 ? uploadedVaultDocs : defaultAnnexures;
 

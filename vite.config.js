@@ -104,6 +104,23 @@ export default defineConfig({
           });
         },
       },
+      '/api/v1/ai/self-assessment-report': {
+        target: 'http://localhost:8088',
+        changeOrigin: true,
+        secure: false,
+        configure: (proxy) => {
+          proxy.on('error', (err, req, res) => {
+            if (res.headersSent) return;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                message: 'Java AI service simulation mode active.',
+                status: 'SIMULATED',
+              })
+            );
+          });
+        },
+      },
       '/api/v1/ai': {
         target: 'http://localhost:5000',
         changeOrigin: true,

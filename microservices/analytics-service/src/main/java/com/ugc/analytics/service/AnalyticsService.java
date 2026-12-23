@@ -137,10 +137,17 @@ public class AnalyticsService {
 
         report.setGeneratedAt(new Date());
         
-        String instName = evalContext != null && evalContext.containsKey("institutionName") 
-                ? (String) evalContext.get("institutionName") 
-                : "Institutional Applicant (" + applicationId + ")";
-        report.setTitle("Standardised UGC/AICTE Evaluation Report — " + instName);
+        String customTitle = evalContext != null && evalContext.containsKey("title")
+                ? String.valueOf(evalContext.get("title"))
+                : null;
+        if (customTitle != null && !customTitle.isBlank()) {
+            report.setTitle(customTitle);
+        } else {
+            String instName = evalContext != null && evalContext.containsKey("institutionName")
+                    ? String.valueOf(evalContext.get("institutionName"))
+                    : "Institutional Applicant (" + applicationId + ")";
+            report.setTitle("Standardised UGC/AICTE Evaluation Report — " + instName);
+        }
 
         Double nlpScore = 0.0;
         Double mlProb = 0.0;
@@ -157,12 +164,9 @@ public class AnalyticsService {
         report.setNlpComplianceScore(nlpScore);
         report.setMlApprovalProbability(mlProb);
 
-        String riskTier = "Low";
-        if (nlpScore < 60 || mlProb < 50) {
-            riskTier = "High";
-        } else if (nlpScore < 80 || mlProb < 75) {
-            riskTier = "Medium";
-        }
+        String riskTier = evalContext != null && evalContext.containsKey("riskTier") && evalContext.get("riskTier") != null
+                ? String.valueOf(evalContext.get("riskTier"))
+                : (nlpScore < 60 || mlProb < 50 ? "High" : (nlpScore < 80 || mlProb < 75 ? "Medium" : "Low"));
         report.setRiskTier(riskTier);
         report.setStatus("FINALIZED");
         report.setDownloadUrl("/api/v1/analytics/reports/" + applicationId + "/download");
@@ -189,37 +193,29 @@ public class AnalyticsService {
     }
 
     public List<Report> getAllReports() {
-        try {
-            return reportRepository.findAll();
-        } catch (Exception e) {
-            return List.of();
-        }
+        return reportRepository.findAll();
     }
 
     public Report saveReport(Report report) {
-        try {
-            if (report.getGeneratedAt() == null) {
-                report.setGeneratedAt(new Date().toString());
-            }
-            if (report.getReportId() == null || report.getReportId().isEmpty()) {
-                report.setReportId("REP-2025-" + (int)(1000 + Math.random() * 9000));
-            }
-            if (report.getStatus() == null || report.getStatus().isEmpty()) {
-                report.setStatus("FINALIZED");
-            }
-            return reportRepository.save(report);
-        } catch (Exception e) {
-            System.err.println("[AnalyticsService Save Report Exception] " + e.getMessage());
-            return report;
+        if (report.getGeneratedAt() == null) {
+            report.setGeneratedAt(new Date().toString());
         }
+        if (report.getReportId() == null || report.getReportId().isEmpty()) {
+            report.setReportId("REP-2025-" + (int)(1000 + Math.random() * 9000));
+        }
+        if (report.getStatus() == null || report.getStatus().isEmpty()) {
+            report.setStatus("FINALIZED");
+        }
+        return reportRepository.save(report);
     }
 
     public Report saveOrUpdateAppReport(String applicationId, Report newReportData) {
         Map<String, Object> evalContext = new HashMap<>();
         if (newReportData != null) {
-            if (newReportData.getTitle() != null) evalContext.put("institutionName", newReportData.getTitle());
+            if (newReportData.getTitle() != null) evalContext.put("title", newReportData.getTitle());
             if (newReportData.getNlpComplianceScore() != null) evalContext.put("nlpScore", newReportData.getNlpComplianceScore());
             if (newReportData.getMlApprovalProbability() != null) evalContext.put("mlProb", newReportData.getMlApprovalProbability());
+            if (newReportData.getRiskTier() != null) evalContext.put("riskTier", newReportData.getRiskTier());
         }
         return evaluateReportForApplication(applicationId, evalContext);
     }

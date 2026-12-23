@@ -1,4 +1,4 @@
-@echo off
+ @echo off
 echo ========================================================
 echo Building UGC Compliance Microservices Architecture...
 echo ========================================================

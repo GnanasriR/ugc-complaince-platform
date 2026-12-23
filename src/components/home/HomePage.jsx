@@ -80,11 +80,11 @@ export default function HomePage() {
   const [regInstitutionName, setRegInstitutionName] = useState("");
   const [regRole, setRegRole] = useState("ROLE_INSTITUTION");
 
-  // OTP Modal State
+  // OTP Login Modal State
   const [showOtpModal, setShowOtpModal] = useState(false);
-  const [otpMobileTarget, setOtpMobileTarget] = useState("");
+  const [otpMobileTarget] = useState("");
   const [otpDigits, setOtpDigits] = useState(["", "", "", "", "", ""]);
-  const [otpNotice, setOtpNotice] = useState("");
+  const [otpNotice] = useState("");
 
   // Forgot Password Modal State (FR-USR-004)
   const [showForgotModal, setShowForgotModal] = useState(false);
@@ -126,9 +126,7 @@ export default function HomePage() {
   }
 };
 
-  const [registeredDraft, setRegisteredDraft] = useState(null);
-
-  // Handle Registration Submit (FR-USR-001)
+  // Handle Registration Submit (FR-USR-001) — direct submission without OTP verification
   const handleRegisterSubmit = async (e) => {
     if (e) e.preventDefault();
     setErrorMsg("");
@@ -143,78 +141,68 @@ export default function HomePage() {
       return;
     }
 
-    const draft = {
-      fullName: regFullName,
-      email: regEmail,
-      mobileNumber: regMobile,
-      institutionName: regInstitutionName || `${regFullName}'s Institution`,
-      role: regRole,
-      status: "PENDING_APPROVAL",
-    };
-    setRegisteredDraft(draft);
-
-    const newRegRequest = {
-      id: `REG-${Date.now().toString().slice(-4)}`,
-      fullName: regFullName,
-      email: regEmail,
-      mobileNumber: regMobile,
-      institutionName: regInstitutionName || `${regFullName}'s Institution`,
-      role: regRole,
-      status: "PENDING_APPROVAL",
-      submittedAt: new Date().toLocaleString(),
-    };
-
     const payload = {
-      ...draft,
+      fullName: regFullName,
+      email: regEmail,
+      mobileNumber: regMobile,
+      institutionName: regInstitutionName || `${regFullName}'s Institution`,
+      role: regRole,
+      status: "PENDING_APPROVAL",
       password: regPassword,
     };
 
     try {
-      await register(payload);
+      const res = await register(payload);
+      const savedUser = res?.user;
 
-      try {
-        const savedPending = localStorage.getItem("ugc_pending_registrations");
-        const pendingList = savedPending ? JSON.parse(savedPending) : [];
-        pendingList.unshift(newRegRequest);
-        localStorage.setItem("ugc_pending_registrations", JSON.stringify(pendingList));
-        window.dispatchEvent(new Event("ugc_registrations_updated"));
-      } catch {
-        // Ignore storage write failure
+      if (savedUser) {
+        try {
+          const savedPending = localStorage.getItem("ugc_pending_registrations");
+          const pendingList = savedPending ? JSON.parse(savedPending) : [];
+          const normalized = pendingList.filter(
+            (u) => (u.email || "").trim().toLowerCase() !== (savedUser.email || regEmail).trim().toLowerCase()
+          );
+          normalized.unshift({
+            ...savedUser,
+            submittedAt: savedUser.createdAt || new Date().toLocaleString(),
+          });
+          localStorage.setItem("ugc_pending_registrations", JSON.stringify(normalized));
+          window.dispatchEvent(new Event("ugc_registrations_updated"));
+        } catch {
+          // Ignore storage cache failure
+        }
       }
 
-      setOtpNotice(`Registration request submitted! Queued for System Admin manual approval. OTP Code 123456 sent to ${regEmail}.`);
-      setOtpMobileTarget(regMobile);
-      setShowOtpModal(true);
+      setSuccessMsg(
+        `Registration request submitted for ${regFullName} (${regEmail}) and saved for System Admin approval. You will be notified once approved.`
+      );
+      setEmail(regEmail);
+      setRegFullName("");
+      setRegEmail("");
+      setRegMobile("");
+      setRegPassword("");
+      setRegConfirmPassword("");
+      setRegInstitutionName("");
+      setRegRole("ROLE_INSTITUTION");
+      setTab("login");
     } catch (err) {
-      setRegisteredDraft(null);
       setErrorMsg(err.message || "Registration failed. Please try again.");
     }
   };
 
-  // Handle OTP Verification Submit (FR-USR-001 step 6)
+  // Handle OTP Verification Submit (Login OTP flow)
   const handleOtpVerify = async () => {
     setErrorMsg("");
     const otpCode = otpDigits.join("");
-
-    if (registeredDraft) {
-      // REGISTRATION FLOW: Save pending registration & STOP navigation to dashboard!
-      setShowOtpModal(false);
-      setSuccessMsg(
-        `🎉 OTP Verified! Registration request for ${registeredDraft.fullName} (${registeredDraft.email}) is PENDING SYSTEM ADMIN APPROVAL. An email notification will be sent to your registered mail ID once approved by the Admin.`
-      );
-      setTab("login");
-      setEmail(registeredDraft.email);
-      setRegisteredDraft(null);
-      return;
-    }
 
     try {
       const res = await verifyOtp(otpMobileTarget, otpCode || "123456", null);
       setShowOtpModal(false);
       const route = resolvePortalRoute(res?.user, email);
       navigate(route);
-    } catch {
+    } catch (err) {
       setShowOtpModal(false);
+      setErrorMsg(err.message || "OTP verification failed.");
     }
   };
 

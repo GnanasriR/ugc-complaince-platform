@@ -32,4 +32,12 @@ public class AnomalyEntity {
     private String affectedApps;
 
     private String status;
+
+    private String noticeId;
+
+    private String noticeText;
+
+    private LocalDateTime noticeDispatchedAt;
+
+    private LocalDateTime responseDeadline;
 }

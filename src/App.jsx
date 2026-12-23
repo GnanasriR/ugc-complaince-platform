@@ -15,20 +15,13 @@ import UGCApp from "./components/ugc/UGCApp";
 
 function filterActiveApps(appList) {
   if (!Array.isArray(appList)) return [];
-  let declinedIds = [];
-  try {
-    const savedDeclined = localStorage.getItem("ugc_declined_app_ids");
-    if (savedDeclined) declinedIds = JSON.parse(savedDeclined);
-  } catch {
-    declinedIds = [];
-  }
   const deletedIds = new Set(getDeletedAppIds());
 
   return appList.filter((app) => {
     if (!app || !app.id) return false;
-    if (declinedIds.includes(app.id) || deletedIds.has(app.id)) return false;
+    if (deletedIds.has(app.id)) return false;
     const status = (app.status || "").toLowerCase();
-    if (status.includes("rejected") || status.includes("declined") || status.includes("deleted")) return false;
+    if (status.includes("deleted")) return false;
     return true;
   });
 }
@@ -95,6 +88,8 @@ function MainAppContent() {
             status: item.status || "New",
             state: item.state || "Karnataka",
             stage: item.stage,
+            notes: item.notes,
+            isTopPriority: item.isTopPriority,
             daysElapsed: item.daysElapsed ?? 0,
             cycle: item.cycle || item.academicYear || "2025–26",
             submitted: item.submittedAt ? String(item.submittedAt).slice(0, 10) : item.submitted,
@@ -121,8 +116,8 @@ function MainAppContent() {
 
   const handleSubmitApplication = (app, myApp) => {
     const ownerEmail = user?.email || app?.email || "";
-    const newAppEntry = { ...app, email: ownerEmail, nlpScore: 0, risk: "Pending", mlProb: 0, status: "New" };
-    const newMyAppEntry = { ...myApp, email: ownerEmail, status: "New", nlpScore: 0, stage: "Document Verification", daysElapsed: 0 };
+    const newAppEntry = { ...app, email: ownerEmail, nlpScore: 0, risk: "Pending", mlProb: 0, status: app?.status || "SUBMITTED", stage: app?.stage || "Document Verification" };
+    const newMyAppEntry = { ...myApp, email: ownerEmail, status: myApp?.status || "SUBMITTED", nlpScore: 0, stage: myApp?.stage || "Document Verification", daysElapsed: 0 };
 
     setApplications((prev) => filterActiveApps([newAppEntry, ...prev.filter((a) => a.id !== newAppEntry.id)]));
     setMyApplications((prev) => [newMyAppEntry, ...prev.filter((a) => a.id !== newMyAppEntry.id)]);

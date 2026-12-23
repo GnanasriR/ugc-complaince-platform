@@ -5,6 +5,8 @@ import lombok.Data;
 
 @Data
 public class ApplicationCreateRequest {
+    private String id;
+
     @NotBlank(message = "Institution name is required")
     private String name;
 
@@ -16,6 +18,8 @@ public class ApplicationCreateRequest {
 
     @NotBlank(message = "State is required")
     private String state;
+
+    private String email;
 
     private String academicYear = "2025–26";
 }

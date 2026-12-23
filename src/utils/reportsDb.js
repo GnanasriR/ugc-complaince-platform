@@ -175,6 +175,12 @@ export function reEvaluateAllApplicationsWithNorms(activeNorms = {}) {
     });
   });
 
+  // Notify Java ai-service to re-evaluate persisted reports in MongoDB
+  postReportSync("/api/v1/ai/reports/re-evaluate-all", {
+    normFilename: normFile,
+    activeNorms,
+  });
+
   window.dispatchEvent(new CustomEvent("ugc_all_reports_realigned", { detail: { activeNorms, updatedAppReports } }));
   return updatedAppReports;
 }

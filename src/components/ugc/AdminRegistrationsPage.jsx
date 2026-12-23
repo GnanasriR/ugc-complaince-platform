@@ -143,7 +143,8 @@ export default function AdminRegistrationsPage() {
 
           const mergedWithBackend = users.map((backendUser) => {
             const currentItem = currentMap[backendUser.email?.trim().toLowerCase()] || currentMap[backendUser.id];
-            return currentItem ? { ...backendUser, ...currentItem } : backendUser;
+            // Database record takes precedence over stale localStorage cache
+            return currentItem ? { ...currentItem, ...backendUser } : backendUser;
           });
 
           currentList.forEach((localUser) => {
@@ -176,6 +177,21 @@ export default function AdminRegistrationsPage() {
   const handleApproveRegistration = async (userReq) => {
     setSendingEmailId(userReq.id);
 
+    let emailStatusDetail;
+    try {
+      await authApi.approveUser(userReq.id, {
+        email: userReq.email,
+        fullName: userReq.fullName,
+        institutionName: userReq.institutionName,
+      });
+      emailStatusDetail = `Approved in MySQL & confirmation email triggered for ${userReq.email}.`;
+    } catch (err) {
+      setSendingEmailId(null);
+      setActionToast(`❌ Failed to approve ${userReq.fullName} in database: ${err.message}`);
+      setTimeout(() => setActionToast(""), 5000);
+      return;
+    }
+
     const updated = pendingUsers.map((u) =>
       (u.id === userReq.id || (u.email && u.email === userReq.email))
         ? {
@@ -195,20 +211,7 @@ export default function AdminRegistrationsPage() {
       parsed.push({ ...userReq, status: "ACTIVE" });
       localStorage.setItem("ugc_approved_users", JSON.stringify(parsed));
     } catch {
-    // Ignore storage error
-  }
-
-    let emailStatusDetail;
-    try {
-      await authApi.approveUser(userReq.id, {
-        email: userReq.email,
-        fullName: userReq.fullName,
-        institutionName: userReq.institutionName,
-      });
-
-      emailStatusDetail = `Physical confirmation email successfully dispatched to ${userReq.email} via Spring Boot JavaMailSender!`;
-    } catch {
-      emailStatusDetail = `Approval saved! Spring Boot JavaMailSender triggered for ${userReq.email}.`;
+      // Ignore storage error
     }
 
     setSendingEmailId(null);
@@ -249,6 +252,14 @@ export default function AdminRegistrationsPage() {
 
   // Handle Admin Manual Rejection
   const handleRejectRegistration = async (userReq) => {
+    try {
+      await authApi.rejectUser(userReq.id, { email: userReq.email });
+    } catch (err) {
+      setActionToast(`❌ Failed to reject ${userReq.fullName} in database: ${err.message}`);
+      setTimeout(() => setActionToast(""), 5000);
+      return;
+    }
+
     const updated = pendingUsers.map((u) =>
       (u.id === userReq.id || (u.email && u.email === userReq.email))
         ? {
@@ -261,12 +272,6 @@ export default function AdminRegistrationsPage() {
     );
 
     saveAndBroadcastUsers(updated);
-
-    try {
-      await authApi.rejectUser(userReq.id, { email: userReq.email });
-    } catch {
-    // Ignore storage error
-  }
 
     addNotification("ugc", {
       title: `❌ Registration Rejected: ${userReq.fullName}`,

@@ -76,20 +76,13 @@ public class AuthService {
                 .failedLoginAttempts(0)
                 .build();
 
-        userRepository.save(user);
+        UserEntity savedUser = userRepository.save(user);
 
-        String otpCode = "123456";
-        OtpVerificationEntity otp = OtpVerificationEntity.builder()
-                .mobileNumber(user.getMobileNumber())
-                .otpCode(otpCode)
-                .expiresAt(LocalDateTime.now().plusMinutes(30))
-                .failedAttempts(0)
-                .isUsed(false)
-                .build();
-
-        otpRepository.save(otp);
-
-        return Map.of("message", "Registration request submitted. Pending System Admin approval.", "otpCode", otpCode, "status", "PENDING_APPROVAL");
+        return Map.of(
+                "message", "Registration request submitted. Pending System Admin approval.",
+                "status", "PENDING_APPROVAL",
+                "user", mapToDto(savedUser)
+        );
     }
 
     public AuthResponse verifyOtp(VerifyOtpRequest request) {
@@ -295,6 +288,7 @@ public class AuthService {
                 .institutionName(user.getInstitutionName())
                 .role(user.getRole() != null ? user.getRole() : Role.INSTITUTION)
                 .status(user.getStatus())
+                .createdAt(user.getCreatedAt())
                 .build();
     }
 }

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/useAuth";
+import { applicationsApi } from "../../services/api";
 import PageHeader from "../shared/PageHeader";
 import StatusBadge from "../shared/StatusBadge";
 import { addNotification } from "../../utils/notifications";
@@ -109,8 +110,8 @@ function determineUserRole(user) {
   return "evaluator";
 }
 
-function filterActiveApps(appList) {
-  if (!Array.isArray(appList)) return [];
+function isRejectedApp(app) {
+  if (!app || !app.id) return false;
   let declinedIds = [];
   try {
     const savedDeclined = localStorage.getItem("ugc_declined_app_ids");
@@ -118,15 +119,25 @@ function filterActiveApps(appList) {
   } catch {
     // Ignore storage error
   }
+  if (declinedIds.includes(app.id)) return true;
+  const status = (app.status || "").toLowerCase();
+  return status.includes("rejected") || status.includes("declined");
+}
 
-  return appList.filter((app) => {
-    if (!app || !app.id) return false;
-    if (declinedIds.includes(app.id)) return false;
-    const status = (app.status || "").toLowerCase();
-    if (status === "draft" || status.includes("draft")) return false;
-    if (status.includes("rejected") || status.includes("declined")) return false;
-    return true;
-  });
+function isDraftOrDeletedApp(app) {
+  if (!app || !app.id) return true;
+  const status = (app.status || "").toLowerCase();
+  return status === "draft" || status.includes("draft") || status.includes("deleted");
+}
+
+function filterActiveApps(appList) {
+  if (!Array.isArray(appList)) return [];
+  return appList.filter((app) => !isDraftOrDeletedApp(app) && !isRejectedApp(app));
+}
+
+function filterRejectedApps(appList) {
+  if (!Array.isArray(appList)) return [];
+  return appList.filter((app) => !isDraftOrDeletedApp(app) && isRejectedApp(app));
 }
 
 export default function UgcPipelinePage({ applications = [] }) {
@@ -144,9 +155,21 @@ export default function UgcPipelinePage({ applications = [] }) {
         if (Array.isArray(parsed)) return filterActiveApps(parsed);
       }
     } catch {
-    // Ignore storage error
-  }
+      // Ignore storage error
+    }
     return filterActiveApps(applications);
+  });
+  const [rejectedApps, setRejectedApps] = useState(() => {
+    try {
+      const saved = localStorage.getItem("ugc_all_apps");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return filterRejectedApps(parsed);
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return filterRejectedApps(applications);
   });
 
   const [activeStageFilter, setActiveStageFilter] = useState("ALL");
@@ -160,31 +183,82 @@ export default function UgcPipelinePage({ applications = [] }) {
   const [declineRemarks, setDeclineRemarks] = useState("");
 
   useEffect(() => {
+    const normalizeApps = (rawList) =>
+      rawList.map((item) => ({
+        id: item.id || item.applicationId,
+        name: item.institutionName || item.name || "Institutional Applicant",
+        institutionName: item.institutionName || item.name || "Institutional Applicant",
+        type: item.programmeType || item.type || "General",
+        nlpScore: item.nlpScore ?? 0,
+        risk: item.riskTier || item.risk || "Pending",
+        mlProb: item.approvalProbability ?? item.mlProb ?? 0,
+        status: item.status || "SUBMITTED",
+        stage: item.stage,
+        notes: item.notes,
+        state: item.state || "",
+        daysElapsed: item.daysElapsed ?? 0,
+        cycle: item.cycle || item.academicYear || "2025–26",
+        submittedAt: item.submittedAt || item.submitted || item.createdAt,
+        isTopPriority: item.isTopPriority,
+        email: item.email,
+      }));
+
+    const fetchFromBackend = async () => {
+      try {
+        const data = await applicationsApi.getAll();
+        if (Array.isArray(data) && data.length > 0) {
+          const allNormalized = normalizeApps(data).filter((a) => !isDraftOrDeletedApp(a));
+          setAppsList(filterActiveApps(allNormalized));
+          setRejectedApps(filterRejectedApps(allNormalized));
+          try {
+            localStorage.setItem("ugc_all_apps", JSON.stringify(allNormalized));
+          } catch {
+            // Ignore storage write failure
+          }
+          return;
+        }
+      } catch {
+        // Fall back to local cache if backend unavailable
+      }
+      if (Array.isArray(applications) && applications.length > 0) {
+        setAppsList(filterActiveApps(applications));
+        setRejectedApps(filterRejectedApps(applications));
+      }
+    };
+
     const handleSync = () => {
       try {
         const saved = localStorage.getItem("ugc_all_apps");
         if (saved) {
           const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) setAppsList(filterActiveApps(parsed));
+          if (Array.isArray(parsed)) {
+            setAppsList(filterActiveApps(parsed));
+            setRejectedApps(filterRejectedApps(parsed));
+          }
         }
       } catch {
-    // Ignore storage error
-  }
+        // Ignore storage error
+      }
+      fetchFromBackend();
     };
+
+    fetchFromBackend();
+    const interval = setInterval(fetchFromBackend, 15000);
 
     window.addEventListener("storage", handleSync);
     window.addEventListener("ugc_application_promoted", handleSync);
     window.addEventListener("ugc_notification_added", handleSync);
 
     return () => {
+      clearInterval(interval);
       window.removeEventListener("storage", handleSync);
       window.removeEventListener("ugc_application_promoted", handleSync);
       window.removeEventListener("ugc_notification_added", handleSync);
     };
-  }, []);
+  }, [applications]);
 
-  // Update application stage & intimate evaluators
-  const handleIntimateAndAdvanceStage = (app, targetStageConfig) => {
+  // Update application stage & intimate evaluators (persisted to MongoDB)
+  const handleIntimateAndAdvanceStage = async (app, targetStageConfig) => {
     const { nextStatus, nextKey } = targetStageConfig;
     if (!nextStatus || !nextKey) return;
 
@@ -195,6 +269,18 @@ export default function UgcPipelinePage({ applications = [] }) {
         : officialRole === "expert_admin"
           ? "Expert Committee Admin"
           : "Regulatory Manager";
+
+    try {
+      await applicationsApi.updateStatus(app.id, nextStatus, {
+        stage: nextKey,
+        isTopPriority: true,
+        notes: `Promoted from '${currentStage}' to '${nextKey}' by ${roleTitle}.`,
+      });
+    } catch (err) {
+      setIntimationToast(`Failed to update ${app.id} in database: ${err.message}`);
+      setTimeout(() => setIntimationToast(""), 5000);
+      return;
+    }
 
     const updatedApps = appsList.map((a) =>
       a.id === app.id
@@ -215,8 +301,8 @@ export default function UgcPipelinePage({ applications = [] }) {
     try {
       localStorage.setItem("ugc_all_apps", JSON.stringify(updatedApps));
     } catch {
-    // Ignore storage error
-  }
+      // Ignore storage error
+    }
 
     // Dispatch Intimation Notice to UGC Feed
     addNotification("ugc", {
@@ -240,8 +326,8 @@ export default function UgcPipelinePage({ applications = [] }) {
     window.dispatchEvent(new CustomEvent("ugc_application_promoted"));
   };
 
-  // Decline Application Handler — Permanently removes application from UI & localStorage
-  const handleConfirmDecline = () => {
+  // Decline Application Handler — persists REJECTED status to MongoDB
+  const handleConfirmDecline = async () => {
     if (!declineModalApp) return;
 
     const roleTitle =
@@ -252,6 +338,19 @@ export default function UgcPipelinePage({ applications = [] }) {
           : "Regulatory Manager";
 
     const currentStage = getStageForApp(declineModalApp);
+    const declineNote = `${declineCategory}: ${declineRemarks || "Does not meet regulatory benchmarks"}`;
+
+    try {
+      await applicationsApi.updateStatus(declineModalApp.id, "REJECTED", {
+        stage: "Declined / Rejected",
+        notes: declineNote,
+        isTopPriority: false,
+      });
+    } catch (err) {
+      setIntimationToast(`Failed to decline ${declineModalApp.id} in database: ${err.message}`);
+      setTimeout(() => setIntimationToast(""), 5000);
+      return;
+    }
 
     // Save application ID to persistent declined set in localStorage
     try {
@@ -262,17 +361,26 @@ export default function UgcPipelinePage({ applications = [] }) {
         localStorage.setItem("ugc_declined_app_ids", JSON.stringify(declinedIds));
       }
     } catch {
-    // Ignore storage error
-  }
+      // Ignore storage error
+    }
 
-    // Filter out declined application completely from active apps
-    const updatedApps = appsList.filter((a) => a.id !== declineModalApp.id);
-    setAppsList(updatedApps);
+    // Move rejected application into the separate Rejected Applications card
+    const rejectedEntry = {
+      ...declineModalApp,
+      status: "REJECTED",
+      stage: "Declined / Rejected",
+      notes: declineNote,
+      isTopPriority: false,
+    };
+    const updatedActive = appsList.filter((a) => a.id !== declineModalApp.id);
+    const updatedRejected = [rejectedEntry, ...rejectedApps.filter((a) => a.id !== declineModalApp.id)];
+    setAppsList(updatedActive);
+    setRejectedApps(updatedRejected);
     try {
-      localStorage.setItem("ugc_all_apps", JSON.stringify(updatedApps));
+      localStorage.setItem("ugc_all_apps", JSON.stringify([...updatedActive, ...updatedRejected]));
     } catch {
-    // Ignore storage error
-  }
+      // Ignore storage error
+    }
 
     // Dispatch Decline Notice to Institution Dashboard
     addNotification("institution", {
@@ -589,6 +697,50 @@ export default function UgcPipelinePage({ applications = [] }) {
           );
         })}
       </div>
+
+      {/* Separate Rejected Applications Card */}
+      {rejectedApps.length > 0 && (
+        <div className="bg-white border border-red-200 rounded-2xl shadow-sm overflow-hidden space-y-3 p-5">
+          <div className="flex items-center justify-between border-b border-red-100 pb-3">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-xl bg-red-50 border border-red-200 flex items-center justify-center font-bold">
+                <XCircle size={16} className="text-red-600" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-red-900 flex items-center gap-2">
+                  Rejected Applications
+                  <span className="text-[10px] font-mono font-bold bg-red-100 text-red-800 px-2 py-0.5 rounded-full border border-red-200">
+                    {rejectedApps.length} App(s)
+                  </span>
+                </h3>
+                <p className="text-xs text-red-600 mt-0.5">
+                  Applications manually declined or rejected during review.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {rejectedApps.map((app) => (
+              <div key={app.id} className="p-4 rounded-xl border border-red-200 bg-red-50/40 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-mono text-xs font-bold text-red-800 bg-white border border-red-200 px-2 py-0.5 rounded">
+                    {app.id}
+                  </span>
+                  <StatusBadge status={app.status || "REJECTED"} />
+                </div>
+                <h4 className="text-sm font-bold text-slate-900 line-clamp-1">{app.name}</h4>
+                <p className="text-xs text-slate-500">{app.type} · {app.state || "India"}</p>
+                {app.notes && (
+                  <p className="text-xs text-red-700 bg-white border border-red-100 rounded-lg p-2">
+                    {app.notes}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Manual Decline Modal Dialog */}
       {declineModalApp && (

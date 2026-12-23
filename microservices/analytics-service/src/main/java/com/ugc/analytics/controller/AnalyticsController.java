@@ -39,37 +39,21 @@ public class AnalyticsController {
 
     @GetMapping("/reports")
     public ResponseEntity<List<Report>> getAllReports() {
-        try {
-            return ResponseEntity.ok(analyticsService.getAllReports());
-        } catch (Exception e) {
-            return ResponseEntity.ok(List.of());
-        }
+        return ResponseEntity.ok(analyticsService.getAllReports());
     }
 
     @PostMapping("/reports")
     public ResponseEntity<Report> saveReport(@RequestBody Report report) {
-        try {
-            return ResponseEntity.ok(analyticsService.saveReport(report));
-        } catch (Exception e) {
-            return ResponseEntity.ok(report);
-        }
+        return ResponseEntity.ok(analyticsService.saveReport(report));
     }
 
     @PostMapping("/reports/application/{appId}")
     public ResponseEntity<Report> saveOrUpdateAppReport(@PathVariable("appId") String appId, @RequestBody Report reportData) {
-        try {
-            return ResponseEntity.ok(analyticsService.saveOrUpdateAppReport(appId, reportData));
-        } catch (Exception e) {
-            return ResponseEntity.ok(reportData != null ? reportData : new Report());
-        }
+        return ResponseEntity.ok(analyticsService.saveOrUpdateAppReport(appId, reportData));
     }
 
     @GetMapping("/reports/application/{appId}")
     public ResponseEntity<Map<String, Object>> generateReport(@PathVariable("appId") String appId) {
-        try {
-            return ResponseEntity.ok(analyticsService.generatePdfReport(appId));
-        } catch (Exception e) {
-            return ResponseEntity.ok(Map.of("reportId", "REP-" + appId, "applicationId", appId, "status", "FINALIZED"));
-        }
+        return ResponseEntity.ok(analyticsService.generatePdfReport(appId));
     }
 }

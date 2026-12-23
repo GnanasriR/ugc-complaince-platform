@@ -110,10 +110,10 @@ export function applicationToDraft(app, user) {
   return {
     id: app.id,
     institutionName: parsedForm.institutionName || app.institutionName || app.name || user?.institutionName || "Draft Application",
-    selectedType: app.selectedType || matchedCat?.id || null,
+    selectedType: parsedForm.selectedType || app.selectedType || matchedCat?.id || null,
     typeLabel: app.type || matchedCat?.label || "Application Draft",
-    module: app.module || (regBody === "AICTE" ? "AICTE" : "UGC"),
-    step: app.step || inferredStep,
+    module: parsedForm.module || app.module || (regBody === "AICTE" ? "AICTE" : "UGC"),
+    step: parsedForm.step || app.step || inferredStep,
     form: {
       institutionName: parsedForm.institutionName || app.institutionName || app.name || user?.institutionName || "",
       programme: parsedForm.programme || "",

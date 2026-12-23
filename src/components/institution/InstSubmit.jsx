@@ -162,7 +162,7 @@ export default function InstSubmit({ myApplications = [], onSubmitApplication })
       setAutoSaveStatus("Saving draft...");
       persistDraft(activeAppId, form, step, docs, selectedType, module);
       applicationsApi
-        .saveDraft(activeAppId, JSON.stringify(form))
+        .saveDraft(activeAppId, JSON.stringify({ ...form, selectedType, step, module }))
         .then(() => {
           setAutoSaveStatus("Draft auto-saved at " + new Date().toLocaleTimeString());
           setTimeout(() => setAutoSaveStatus(""), 3000);
@@ -188,15 +188,32 @@ export default function InstSubmit({ myApplications = [], onSubmitApplication })
     setAutoSaveStatus(`Draft ${draftId} saved`);
   };
 
-  const handleManualSaveDraft = () => {
+  const handleManualSaveDraft = async () => {
     const isAicte = (selectedType || "").startsWith("aicte") || module === "AICTE";
     const draftId = activeAppId || generateApplicationId(isAicte ? "AICTE" : "UGC");
     if (!activeAppId) {
       setActiveAppId(draftId);
     }
     persistDraft(draftId, form, step, docs, selectedType, module);
-    applicationsApi.saveDraft(draftId, JSON.stringify(form)).catch(() => {});
-    setAutoSaveStatus(`Draft ${draftId} saved at ${new Date().toLocaleTimeString()}`);
+    try {
+      const payloadJson = JSON.stringify({ ...form, selectedType, step, module });
+      if (!activeAppId) {
+        await applicationsApi.create({
+          id: draftId,
+          name: form.institutionName || user?.institutionName || "Institutional Applicant",
+          type: typeInfo?.label || "General",
+          regulatoryBody: isAicte ? "AICTE" : "UGC",
+          state: form.state || "Karnataka",
+          academicYear: form.cycle || "2025–26",
+          email: user?.email,
+          status: "DRAFT",
+        });
+      }
+      await applicationsApi.saveDraft(draftId, payloadJson);
+      setAutoSaveStatus(`Draft ${draftId} saved to database at ${new Date().toLocaleTimeString()}`);
+    } catch (err) {
+      setAutoSaveStatus(`Draft ${draftId} saved locally (DB sync failed: ${err.message})`);
+    }
   };
 
   const handleNextStep = () => {
@@ -214,6 +231,7 @@ export default function InstSubmit({ myApplications = [], onSubmitApplication })
             regulatoryBody: isAicte ? "AICTE" : "UGC",
             state: form.state || "Karnataka",
             academicYear: form.cycle || "2025–26",
+            email: user?.email,
             status: "DRAFT",
           })
           .then((res) => {
@@ -284,11 +302,40 @@ export default function InstSubmit({ myApplications = [], onSubmitApplication })
     });
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     const finalId = activeAppId || generateApplicationId("APP");
-    
-    // Remove from draft store once submitted
+    const resolvedName = form.institutionName || user?.institutionName || "Institutional Applicant";
+    const isAicte = (selectedType || "").startsWith("aicte") || module === "AICTE" || finalId.startsWith("AICTE");
+
+    setAutoSaveStatus("Submitting application to database...");
+
+    // Submit Application to backend (FR-APP-002) and WAIT for MongoDB confirmation
+    let savedApp;
+    try {
+      savedApp = await applicationsApi.submit({
+        id: finalId,
+        name: resolvedName,
+        type: typeInfo?.label ?? "General",
+        regulatoryBody: isAicte ? "AICTE" : "UGC",
+        state: form.state,
+        cycle: form.cycle,
+        email: user?.email || form.email || "",
+        draftPayload: JSON.stringify({ ...form, selectedType, step: 3, module }),
+      });
+    } catch (e) {
+      console.error("[App Submit]", e.message);
+      setAutoSaveStatus(`Submission failed — not saved to database: ${e.message}`);
+      alert(`Failed to submit application to database: ${e.message}`);
+      return;
+    }
+
+    const persistedId = savedApp?.id || finalId;
+
+    // Remove from draft store once persisted in MongoDB
     deleteUserDraft(user, finalId);
+    if (persistedId !== finalId) {
+      deleteUserDraft(user, persistedId);
+    }
 
     // Sync uploaded documents to this application's vault checklist
     try {
@@ -303,20 +350,15 @@ export default function InstSubmit({ myApplications = [], onSubmitApplication })
           ...(meta || {}),
         };
       });
-      localStorage.setItem(`ugc_vault_items_${finalId}`, JSON.stringify(vaultList));
+      localStorage.setItem(`ugc_vault_items_${persistedId}`, JSON.stringify(vaultList));
     } catch {
       // Ignore storage error
     }
 
-    // Submit Application to backend (FR-APP-002)
-    applicationsApi
-      .submit(finalId)
-      .catch((e) => console.warn("[App Submit]", e.message));
-
-    // Send real-time notification to UGC Dashboard
+    // Send real-time notification to UGC Dashboard & MongoDB
     addNotification("ugc", {
       title: "New Application Submitted",
-      desc: `New Application ${finalId} submitted by ${form.institutionName || user?.institutionName || "Institution"} (${typeInfo?.label || "General"}, ${form.state}). Awaiting UGC officer review.`,
+      desc: `New Application ${persistedId} submitted by ${resolvedName} (${typeInfo?.label || "General"}, ${form.state}). Awaiting UGC officer review.`,
       tone: "bg-blue-100 text-blue-700",
       iconName: "FileText",
     });
@@ -327,8 +369,8 @@ export default function InstSubmit({ myApplications = [], onSubmitApplication })
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          id: finalId,
-          applicationId: finalId,
+          id: persistedId,
+          applicationId: persistedId,
           institutionName: form.institutionName,
           type: typeInfo?.label || "General",
           selectedType: selectedType,
@@ -343,14 +385,14 @@ export default function InstSubmit({ myApplications = [], onSubmitApplication })
           if (data && data.resolution) {
             const resData = data.resolution;
             try {
-              localStorage.setItem(`ugc_app_resolved_norm_${finalId}`, JSON.stringify(resData));
+              localStorage.setItem(`ugc_app_resolved_norm_${persistedId}`, JSON.stringify(resData));
             } catch {
               // Ignore storage error
             }
 
             addNotification("ugc", {
               title: "AI Regulatory Norm Resolved",
-              desc: `AI Engine automatically resolved Application ${finalId} with Regulatory Norm Document '${resData.resolvedNormFilename}' (${resData.matchConfidenceScore}% Match Confidence).`,
+              desc: `AI Engine automatically resolved Application ${persistedId} with Regulatory Norm Document '${resData.resolvedNormFilename}' (${resData.matchConfidenceScore}% Match Confidence).`,
               tone: "bg-emerald-100 text-emerald-800",
               iconName: "ShieldCheck",
             });
@@ -361,29 +403,36 @@ export default function InstSubmit({ myApplications = [], onSubmitApplication })
       // Ignore storage error
     }
 
-    const submittedDate = new Date().toISOString().slice(0, 10);
-    const resolvedName = form.institutionName || user?.institutionName || "Institutional Applicant";
+    const submittedDate = savedApp?.submittedAt
+      ? String(savedApp.submittedAt).slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
     onSubmitApplication(
       {
-        id: finalId,
+        id: persistedId,
         name: resolvedName,
         institutionName: resolvedName,
         type: typeInfo?.label ?? "General",
         state: form.state,
         cycle: form.cycle,
+        status: savedApp?.status || "SUBMITTED",
+        stage: savedApp?.stage || "Document Verification",
         submitted: submittedDate,
       },
       {
-        id: finalId,
+        id: persistedId,
         name: resolvedName,
         institutionName: resolvedName,
         cycle: form.cycle,
         state: form.state,
         type: typeInfo?.label ?? "General",
+        status: savedApp?.status || "SUBMITTED",
+        stage: savedApp?.stage || "Document Verification",
         submitted: submittedDate,
       }
     );
-    setSubmitted(finalId);
+    window.dispatchEvent(new CustomEvent("ugc_application_promoted"));
+    setAutoSaveStatus("");
+    setSubmitted(persistedId);
   };
 
   const resetWizard = () => {

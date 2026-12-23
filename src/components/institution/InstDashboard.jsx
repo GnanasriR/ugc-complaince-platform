@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { FileText, CheckCircle, AlertCircle, PlusCircle, Sparkles, Layers, Upload, Edit3, Trash2 } from "lucide-react";
+import { FileText, CheckCircle, AlertCircle, PlusCircle, Sparkles, Layers, Upload, Edit3, Trash2, XCircle } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/useAuth";
 import { applicationsApi } from "../../services/api";
@@ -123,6 +123,10 @@ export default function InstDashboard({ myApplications = [] }) {
     const st = (a.status || "").toLowerCase();
     return !st.includes("approved") && !st.includes("granted") && !st.includes("rejected") && !st.includes("declined");
   });
+  const rejectedApps = displayApps.filter((a) => {
+    const st = (a.status || "").toLowerCase();
+    return st.includes("rejected") || st.includes("declined");
+  });
   const approvedAppsCount = displayApps.filter((a) => (a.status || "").toLowerCase().includes("approved")).length;
   const activeApp = pendingApps.length > 0 ? pendingApps[0] : (displayApps.length > 0 ? displayApps[0] : null);
 
@@ -185,7 +189,7 @@ export default function InstDashboard({ myApplications = [] }) {
           <div>
             <p className="text-2xl font-black text-slate-900">{displayApps.length}</p>
             <p className="text-xs text-slate-500 mt-0.5">
-              Applications Filed ({pendingApps.length} Active / {approvedAppsCount} Approved{draftsList.length > 0 ? ` / ${draftsList.length} Draft` : ""})
+              Applications Filed ({pendingApps.length} Active / {approvedAppsCount} Approved{rejectedApps.length > 0 ? ` / ${rejectedApps.length} Rejected` : ""}{draftsList.length > 0 ? ` / ${draftsList.length} Draft` : ""})
             </p>
           </div>
         </div>
@@ -212,6 +216,43 @@ export default function InstDashboard({ myApplications = [] }) {
           </div>
         </div>
       </div>
+
+      {/* Separate Rejected Applications Card */}
+      {rejectedApps.length > 0 && (
+        <div className="bg-red-50/50 border border-red-200 rounded-2xl shadow-sm p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <XCircle size={16} className="text-red-600" />
+              <h3 className="text-sm font-bold text-red-900">Rejected Applications</h3>
+            </div>
+            <span className="text-xs font-bold text-red-800 bg-red-100 border border-red-300 px-2.5 py-0.5 rounded-full font-mono">
+              {rejectedApps.length} Rejected
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {rejectedApps.map((app) => (
+              <div key={app.id} className="bg-white border border-red-200 rounded-xl p-4 space-y-1.5 shadow-2xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-bold text-red-800 bg-red-50 border border-red-200 px-2 py-0.5 rounded-md">
+                    {app.id}
+                  </span>
+                  <StatusBadge status={app.status || "REJECTED"} />
+                </div>
+                <p className="text-xs font-bold text-slate-900">
+                  {app.name || app.institutionName || instName} · {app.type || "Compliance Filing"}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Stage: {app.stage || "Declined / Rejected"} · Cycle {app.cycle || "2025–26"}
+                </p>
+                <p className="text-xs text-red-700 bg-red-50 border border-red-100 rounded-lg px-2.5 py-1.5 mt-1">
+                  Reason: {app.notes || "Declined during regulatory review."}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Institution Application Drafts Section (Incomplete / Editable) */}
       {draftsList.length > 0 && (

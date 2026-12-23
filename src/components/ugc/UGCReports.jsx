@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { FileText, FileSearch, AlertTriangle, Download, CheckCircle, RefreshCw, Database, Clock, ShieldCheck } from "lucide-react";
 import { analyticsApi } from "../../services/api";
 import { getLiveAnomalies } from "../../utils/anomalies";
-import { getStoredReports, saveReportToDatabase } from "../../utils/reportsDb";
+import { getStoredReports } from "../../utils/reportsDb";
 import { useAuth } from "../../context/useAuth";
 import PageHeader from "../shared/PageHeader";
 import { downloadPdfReport } from "../../utils/downloadPdf";
@@ -68,7 +68,7 @@ export default function UGCReports({ applications = [] }) {
         ],
       });
 
-      // 2. Persist generated report record directly into backend database
+      // 2. Persist generated report record directly into backend database (and local cache once)
       const newDbRecord = {
         title: targetReport.title,
         type: targetReport.id.toUpperCase(),
@@ -77,13 +77,19 @@ export default function UGCReports({ applications = [] }) {
         recordsCount: 4812,
       };
 
-      saveReportToDatabase(newDbRecord);
-
-      analyticsApi.saveReport(newDbRecord).catch((e) => console.warn("[DB Report Save]", e.message));
-
-      setGenerating(null);
-      setReportSuccess(`"${targetReport.title}" generated and stored in database successfully!`);
-    }, 1000);
+      analyticsApi
+        .saveReport(newDbRecord)
+        .then(() => {
+          setReportSuccess(`"${targetReport.title}" generated and stored in database successfully!`);
+        })
+        .catch((e) => {
+          console.warn("[DB Report Save]", e.message);
+          setReportSuccess(`PDF downloaded, but failed to persist report in database: ${e.message}`);
+        })
+        .finally(() => {
+          setGenerating(null);
+        });
+    }, 500);
   };
 
   const handleRedownloadStoredReport = (report) => {

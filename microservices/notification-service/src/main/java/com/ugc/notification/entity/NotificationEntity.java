@@ -25,6 +25,8 @@ public class NotificationEntity {
 
     private String tone;
 
+    private String iconName;
+
     private String timeAgo;
 
     private Boolean unread;

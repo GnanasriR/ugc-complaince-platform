@@ -31,34 +31,10 @@ function getAuthHeaders(endpoint = "") {
   };
 }
 
-function fireAndForgetPost(endpoint, payload) {
-  try {
-    fetch(`${getBaseUrl()}${endpoint}`, {
-      method: "POST",
-      headers: getAuthHeaders(endpoint),
-      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
-    }).catch(() => {});
-  } catch {
-    // Ignore background sync failures when offline
-  }
-}
-
-// Generate valid 3-part JWT structure for offline fallback
-function createMockJwtToken(email, role) {
-  const header = btoa(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const payload = btoa(
-    JSON.stringify({
-      sub: email || "user@institution.ac.in",
-      role: role || "ROLE_INSTITUTION",
-      iat: Math.floor(Date.now() / 1000),
-      exp: Math.floor(Date.now() / 1000) + 86400,
-    })
-  );
-  const signature = btoa("ugc_compliance_platform_signature");
-  return `${header}.${payload}.${signature}`;
-}
-
 async function request(endpoint, options = {}, fallbackData = null) {
+  const method = (options.method || "GET").toUpperCase();
+  const isMutation = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+
   try {
     const url = `${getBaseUrl()}${endpoint}`;
 
@@ -90,22 +66,24 @@ async function request(endpoint, options = {}, fallbackData = null) {
     }
 
     if (response.status === 204) {
-      return typeof fallbackData === "function" ? fallbackData() : (fallbackData ?? { ok: true });
+      return { ok: true };
     }
 
     const rawText = await response.text();
-    const data = rawText ? JSON.parse(rawText) : (fallbackData ?? { ok: true });
-    if (data && data.status === "SIMULATED" && fallbackData !== null) {
-      return typeof fallbackData === "function" ? fallbackData() : fallbackData;
+    const data = rawText ? JSON.parse(rawText) : { ok: true };
+    if (data && data.status === "SIMULATED") {
+      if (isMutation) {
+        throw new Error(data.message || `Backend service offline for ${method} ${endpoint}`);
+      }
+      if (fallbackData !== null) {
+        return typeof fallbackData === "function" ? fallbackData() : fallbackData;
+      }
     }
     return data;
 
   } catch (error) {
-    if (typeof fallbackData === "function") {
-      return fallbackData();
-    }
-    if (fallbackData !== null) {
-      return fallbackData;
+    if (!isMutation && fallbackData !== null) {
+      return typeof fallbackData === "function" ? fallbackData() : fallbackData;
     }
     throw error;
   }
@@ -119,7 +97,6 @@ export const authApi = {
     const rawRole = payload?.role || "ROLE_INSTITUTION";
     const cleanRole = rawRole.replace("ROLE_", "");
     const cleanMobile = (payload?.mobileNumber || "9876543210").replace(/\D/g, "").slice(-10);
-    const cleanEmail = (payload?.email || "").trim().toLowerCase();
 
     const formattedPayload = {
       email: payload?.email,
@@ -130,76 +107,17 @@ export const authApi = {
       role: cleanRole,
     };
 
-    const fallbackRegisterFunc = () => {
-      const defaultEmails = [
-        "admin@ugc.gov.in",
-        "officer@ugc.gov.in",
-        "ugc@demo.com",
-        "inst@demo.com",
-        "registrar@rgit.ac.in",
-        "expert.admin@ugc.gov.in",
-      ];
-      if (defaultEmails.includes(cleanEmail)) {
-        throw new Error("Email address is already registered. Please log in.");
-      }
-      try {
-        const saved = localStorage.getItem("ugc_pending_registrations");
-        if (saved) {
-          const pendingList = JSON.parse(saved);
-          if (pendingList.some((u) => (u.email || "").trim().toLowerCase() === cleanEmail)) {
-            throw new Error("Email address is already registered. Please log in.");
-          }
-        }
-      } catch (e) {
-        if (e.message && e.message.includes("already registered")) throw e;
-      }
-
-      return { message: "Registration request submitted. Pending System Admin approval.", otpCode: "123456", status: "PENDING_APPROVAL" };
-    };
-
-    return request(
-      "/api/v1/auth/register",
-      {
-        method: "POST",
-        body: JSON.stringify(formattedPayload),
-      },
-      fallbackRegisterFunc
-    );
+    return request("/api/v1/auth/register", {
+      method: "POST",
+      body: JSON.stringify(formattedPayload),
+    });
   },
 
-  verifyOtp: (payload, extraUserInfo = null) => {
-    const cleanEmail = (extraUserInfo?.email || payload?.mobileNumber || "").trim().toLowerCase();
-    const isUgcUser =
-      extraUserInfo?.role === "ROLE_UGC_OFFICER" ||
-      cleanEmail.includes("@ugc.gov.in") ||
-      cleanEmail.includes("@aicte.gov.in") ||
-      cleanEmail.includes("@gov.in") ||
-      cleanEmail.startsWith("ugc") ||
-      cleanEmail.startsWith("officer");
-    const role = isUgcUser ? "ROLE_UGC_OFFICER" : "ROLE_INSTITUTION";
-
-    const fallbackUser = {
-      token: createMockJwtToken(extraUserInfo?.email || payload.mobileNumber, role),
-      type: "Bearer",
-      user: {
-        id: Date.now(),
-        email: extraUserInfo?.email || payload.mobileNumber || "user@institution.ac.in",
-        fullName: extraUserInfo?.fullName || (isUgcUser ? "UGC Regulatory Officer" : "Institutional Applicant"),
-        institutionName: extraUserInfo?.institutionName || (isUgcUser ? "UGC Compliance Cell" : "State Technological University"),
-        role: role,
-        status: "ACTIVE",
-      },
-    };
-
-    return request(
-      "/api/v1/auth/verify-otp",
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
-      },
-      fallbackUser
-    );
-  },
+  verifyOtp: (payload) =>
+    request("/api/v1/auth/verify-otp", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   login: (payload) => {
     let rawEmail = (payload?.email || "").trim();
@@ -212,93 +130,13 @@ export const authApi = {
       else if (cleanEmail) cleanEmail = `${cleanEmail}@institution.ac.in`;
     }
 
-    const isExpertAdmin = cleanEmail.includes("expert.admin") || cleanEmail.includes("expert");
-    const isAdmin = !isExpertAdmin && (cleanEmail.includes("admin@ugc.gov.in") || cleanEmail.includes("admin"));
-    const isUgcOfficer =
-      isExpertAdmin ||
-      isAdmin ||
-      cleanEmail.includes("@ugc.gov.in") ||
-      cleanEmail.includes("@aicte.gov.in") ||
-      cleanEmail.includes("@gov.in") ||
-      cleanEmail.startsWith("ugc") ||
-      cleanEmail.startsWith("officer");
-
-    const role = isExpertAdmin ? "ROLE_EXPERT_ADMIN" : isAdmin ? "ROLE_ADMIN" : isUgcOfficer ? "ROLE_UGC_OFFICER" : "ROLE_INSTITUTION";
-    const officialRole = isExpertAdmin ? "expert_admin" : isAdmin ? "admin" : isUgcOfficer ? "evaluator" : "institution";
-
-    const fallbackUserFunc = () => {
-      try {
-        const saved = localStorage.getItem("ugc_pending_registrations");
-        if (saved) {
-          const pendingList = JSON.parse(saved);
-          const found = pendingList.find((p) => (p.email || "").trim().toLowerCase() === cleanEmail);
-          if (found) {
-            if (found.status === "PENDING_APPROVAL") {
-              throw new Error(`🔒 Access Denied: Registration for '${cleanEmail}' is PENDING SYSTEM ADMIN APPROVAL. An email notification will be sent once approved by the Admin.`);
-            } else if (found.status === "REJECTED") {
-              throw new Error(`❌ Access Denied: Registration request for '${cleanEmail}' was declined by the System Administrator.`);
-            }
-          }
-        }
-      } catch (e) {
-        if (e.message && e.message.includes("Access Denied")) throw e;
-      }
-
-      const isKnownDemoUser =
-        cleanEmail === "admin@ugc.gov.in" ||
-        cleanEmail === "officer@ugc.gov.in" ||
-        cleanEmail === "ugc@demo.com" ||
-        cleanEmail === "inst@demo.com" ||
-        cleanEmail === "registrar@rgit.ac.in" ||
-        cleanEmail === "expert.admin@ugc.gov.in" ||
-        cleanEmail.endsWith("@institution.ac.in");
-
-      if (!rawPassword || rawPassword !== "password123") {
-        throw new Error("Invalid email or password");
-      }
-
-      if (!isKnownDemoUser) {
-        throw new Error("Invalid email or password");
-      }
-
-      return {
-        token: createMockJwtToken(cleanEmail, role),
-        type: "Bearer",
-        user: {
-          id: Date.now(),
-          email: cleanEmail,
-          fullName: isExpertAdmin
-            ? "Expert Committee Admin (Dr. R. K. Sharma)"
-            : isAdmin
-              ? "System Administrator (admin@ugc.gov.in)"
-              : isUgcOfficer
-                ? "UGC Regulatory Officer (Shali)"
-                : "Institutional Applicant",
-          institutionName: isExpertAdmin
-            ? "UGC Expert Evaluation & Final Approval Committee"
-            : isAdmin
-              ? "UGC National Super Admin Desk"
-              : isUgcOfficer
-                ? "UGC Compliance Cell"
-                : "State Technological University",
-          role: role,
-          officialRole: officialRole,
-          status: "ACTIVE",
-        },
-      };
-    };
-
-    return request(
-      "/api/v1/auth/login",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          email: cleanEmail,
-          password: rawPassword,
-        }),
-      },
-      fallbackUserFunc
-    );
+    return request("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        email: cleanEmail,
+        password: rawPassword,
+      }),
+    });
   },
 
   forgotPassword: (email) =>
@@ -323,26 +161,18 @@ export const authApi = {
 
   approveUser: (userIdOrEmail, payload) => {
     const target = encodeURIComponent(payload?.email || userIdOrEmail || "1");
-    return request(
-      `/api/v1/auth/users/${target}/approve`,
-      {
-        method: "POST",
-        body: JSON.stringify(payload || {}),
-      },
-      { message: "Registration approved. Confirmation email dispatched via Spring Boot JavaMailSender.", status: "ACTIVE" }
-    );
+    return request(`/api/v1/auth/users/${target}/approve`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    });
   },
 
   rejectUser: (userIdOrEmail, payload) => {
     const target = encodeURIComponent(payload?.email || userIdOrEmail || "1");
-    return request(
-      `/api/v1/auth/users/${target}/reject`,
-      {
-        method: "POST",
-        body: JSON.stringify(payload || {}),
-      },
-      { message: "Registration request rejected.", status: "REJECTED" }
-    );
+    return request(`/api/v1/auth/users/${target}/reject`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    });
   },
 
   getAllUsers: () => {
@@ -423,62 +253,42 @@ export const applicationsApi = {
 
   create: (payload) => {
     const requestBody = {
+      id: payload.id || undefined,
       name: payload.name || payload.institutionName || "Institutional Applicant",
       type: payload.type || payload.programmeType || "General",
       regulatoryBody: payload.regulatoryBody || (payload.type?.includes("AICTE") || payload.programmeType?.includes("AICTE") ? "AICTE" : "UGC"),
       state: payload.state || "Karnataka",
       academicYear: payload.academicYear || "2025–26",
+      email: payload.email || undefined,
     };
 
-    return request(
-      "/api/v1/applications",
-      {
-        method: "POST",
-        body: JSON.stringify(requestBody),
-      },
-      {
-        id: payload?.id || `APP-2025-${Math.floor(100 + Math.random() * 900)}`,
-        status: payload?.status || "DRAFT",
-        submissionDate: new Date().toISOString().split("T")[0],
-        ...payload,
-        ...requestBody,
-      }
-    );
+    return request("/api/v1/applications", {
+      method: "POST",
+      body: JSON.stringify(requestBody),
+    });
   },
 
   saveDraft: (id, draftPayload) =>
-    request(
-      `/api/v1/applications/${id}/draft`,
-      {
-        method: "PATCH",
-        body: typeof draftPayload === "string" ? draftPayload : JSON.stringify(draftPayload),
-      },
-      { id, status: "DRAFT", draftData: draftPayload }
-    ),
+    request(`/api/v1/applications/${id}/draft`, {
+      method: "PATCH",
+      body: typeof draftPayload === "string" ? draftPayload : JSON.stringify(draftPayload),
+    }),
 
   submit: (payload) => {
     const id = typeof payload === "object" ? payload.id : payload;
-    return request(
-      `/api/v1/applications/${id}/submit`,
-      {
-        method: "POST",
-        body: typeof payload === "object" ? JSON.stringify(payload) : undefined,
-      },
-      {
-        id,
-        status: "SUBMITTED",
-        submissionDate: new Date().toISOString().split("T")[0],
-        ...(typeof payload === "object" ? payload : {}),
-      }
-    );
+    return request(`/api/v1/applications/${id}/submit`, {
+      method: "POST",
+      body: typeof payload === "object" ? JSON.stringify(payload) : undefined,
+    });
   },
 
   uploadDocument: (id, docPayload) => {
-    let rawType = (docPayload.fileType || "PDF").toUpperCase();
-    if (rawType.includes("DOCX")) {
+    const extSource = `${docPayload.fileType || ""} ${docPayload.fileName || ""}`.toUpperCase();
+    let rawType = "PDF";
+    if (extSource.includes("DOCX")) {
       rawType = "DOCX";
-    } else {
-      rawType = "PDF";
+    } else if (extSource.includes("TXT") || extSource.includes("TEXT/PLAIN")) {
+      rawType = "TXT";
     }
 
     const requestBody = {
@@ -489,43 +299,30 @@ export const applicationsApi = {
       fileHash: docPayload.fileHash || "sha256_" + Math.random().toString(36).substring(2, 10),
     };
 
-    return request(
-      `/api/v1/applications/${id}/documents`,
-      {
-        method: "POST",
-        body: JSON.stringify(requestBody),
-      },
-      {
-        id: "DOC-" + Math.floor(Math.random() * 9000 + 1000),
-        applicationId: id,
-        ...docPayload,
-        ...requestBody,
-      }
-    );
+    return request(`/api/v1/applications/${id}/documents`, {
+      method: "POST",
+      body: JSON.stringify(requestBody),
+    });
   },
 
   getDocuments: (id) =>
     request(`/api/v1/applications/${id}/documents`, {}, []),
 
-  updateStatus: (id, status, notes) =>
-    request(
-      `/api/v1/applications/${id}/status`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({ status, notes }),
-      },
-      { id, status, notes }
-    ),
+  updateStatus: (id, status, notesOrPatch) => {
+    const body =
+      typeof notesOrPatch === "object" && notesOrPatch !== null
+        ? { status, ...notesOrPatch }
+        : { status, ...(notesOrPatch ? { notes: notesOrPatch } : {}) };
+    return request(`/api/v1/applications/${id}/status`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  },
 
   delete: (id) =>
-    request(
-      `/api/v1/applications/${id}/status`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({ status: "DELETED", stage: "Deleted by Institution" }),
-      },
-      { id, status: "DELETED", deleted: true }
-    ),
+    request(`/api/v1/applications/${id}`, {
+      method: "DELETE",
+    }),
 };
 
 // ----------------------------------------------------
@@ -537,17 +334,27 @@ export const analyticsApi = {
   getPipelineStages: () => request("/api/v1/analytics/pipeline-stages", {}, null),
   getComplianceByType: () => request("/api/v1/analytics/compliance-by-type", {}, null),
   getTrends: () => request("/api/v1/analytics/trends", {}, null),
-  getReports: () => Promise.resolve(getStoredReports()),
-  saveReport: (payload) => {
-    saveReportToDatabase(payload);
-    fireAndForgetPost("/api/v1/analytics/reports", payload);
-    return Promise.resolve(payload);
+  getReports: () => request("/api/v1/analytics/reports", {}, () => getStoredReports()),
+  saveReport: async (payload) => {
+    const saved = await request("/api/v1/analytics/reports", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    saveReportToDatabase({ ...payload, ...(saved || {}) });
+    return saved;
   },
-  saveAppReport: (appId, payload) => {
-    fireAndForgetPost(`/api/v1/analytics/reports/application/${appId}`, payload);
-    return Promise.resolve(payload);
-  },
-  generateReport: (appId) => Promise.resolve({ reportId: `REP-${appId}`, applicationId: appId, downloadUrl: "#" }),
+  saveAppReport: (appId, payload) =>
+    request(`/api/v1/analytics/reports/application/${appId}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  reEvaluateAllReports: (normPayload) =>
+    request("/api/v1/ai/reports/re-evaluate-all", {
+      method: "POST",
+      body: JSON.stringify(normPayload || {}),
+    }),
+
+  generateReport: (appId) => request(`/api/v1/analytics/reports/application/${appId}`),
   getSummary: () => request("/api/v1/analytics/summary", {}, null),
 };
 
@@ -557,38 +364,62 @@ export const analyticsApi = {
 export const anomalyApi = {
   getAll: () => request("/api/v1/anomalies", {}, ANOMALIES),
   getByAppId: (appId) => request(`/api/v1/anomalies/application/${appId}`, {}, ANOMALIES.filter((a) => a.applicationId === appId)),
-  flagDiscrepancy: (payload) => {
-    fireAndForgetPost("/api/v1/anomalies", payload);
-    return Promise.resolve(payload);
-  },
-  resolve: (id) => {
+  flagDiscrepancy: (payload) =>
+    request("/api/v1/anomalies", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  resolve: async (id) => {
+    const res = await request(`/api/v1/anomalies/${id}/resolve`, {
+      method: "POST",
+    });
     saveResolvedAnomalyId(id);
-    fireAndForgetPost(`/api/v1/anomalies/${id}/resolve`);
-    return Promise.resolve({ id, status: "RESOLVED" });
+    return res;
   },
-  dispatchNotice: (id, noticeText) => {
+  reopen: (id) =>
+    request(`/api/v1/anomalies/${id}/reopen`, {
+      method: "POST",
+    }),
+  dispatchNotice: async (id, noticeText) => {
+    const res = await request(`/api/v1/anomalies/${id}/dispatch-notice`, {
+      method: "POST",
+      body: JSON.stringify({ noticeText }),
+    });
     const noticeObj = {
-      dispatchedAt: new Date().toLocaleDateString(),
-      deadline: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toLocaleDateString(),
+      noticeId: res?.noticeId,
+      dispatchedAt: res?.dispatchedAt || new Date().toLocaleDateString(),
+      deadline: res?.deadline || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toLocaleDateString(),
       noticeText,
     };
     saveDispatchedNotice(id, noticeObj);
     saveResolvedAnomalyId(id);
-    return request(
-      `/api/v1/anomalies/${id}/dispatch-notice`,
-      {
-        method: "POST",
-        body: JSON.stringify({ noticeText }),
-      },
-      {
-        noticeId: `NTC-2025-${Math.floor(1000 + Math.random() * 9000)}`,
-        anomalyId: id,
-        dispatchedAt: new Date().toISOString(),
-        status: "DISPATCHED",
-        ...noticeObj,
-      }
-    );
+    return res;
   },
+};
+
+// ----------------------------------------------------
+// Notification Service APIs (/api/v1/notifications)
+// ----------------------------------------------------
+export const notificationsApi = {
+  getAll: (role = "INSTITUTION") =>
+    request(`/api/v1/notifications?role=${encodeURIComponent(role)}`, {}, []),
+  create: (payload) =>
+    request("/api/v1/notifications", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  markAsRead: (id) =>
+    request(`/api/v1/notifications/${id}/read`, {
+      method: "PATCH",
+    }),
+  markAllRead: (role = "INSTITUTION") =>
+    request(`/api/v1/notifications/read-all?role=${encodeURIComponent(role)}`, {
+      method: "PATCH",
+    }),
+  remove: (id) =>
+    request(`/api/v1/notifications/${id}`, {
+      method: "DELETE",
+    }),
 };
 
 // ----------------------------------------------------
@@ -596,10 +427,16 @@ export const anomalyApi = {
 // ----------------------------------------------------
 export const nlpApi = {
   getParametersByAppId: (appId) => request(`/api/v1/nlp/parameters/application/${appId}`, {}, NLP_PARAMETERS),
-  saveParametersBatch: (parameters) => {
-    fireAndForgetPost("/api/v1/nlp/parameters/batch", parameters);
-    return Promise.resolve(parameters);
-  },
+  saveParametersBatch: (parameters) =>
+    request("/api/v1/nlp/parameters/batch", {
+      method: "POST",
+      body: JSON.stringify(parameters),
+    }),
+  saveNorm: (normPayload) =>
+    request("/api/v1/nlp/norms", {
+      method: "POST",
+      body: JSON.stringify(normPayload),
+    }),
   extractParameters: (formData) =>
     request(
       "/api/v1/ai/extract-nlp",
@@ -607,14 +444,6 @@ export const nlpApi = {
         method: "POST",
         body: formData,
         headers: {},
-      },
-      {
-        applicationId: "APP-NEW",
-        nlpComplianceScore: 88.5,
-        extractedParameters: [
-          { parameterName: "Faculty Ratio", extractedValue: "1:15", status: "COMPLIANT" },
-          { parameterName: "Land Area", extractedValue: "10.5 Acres", status: "COMPLIANT" },
-        ],
       }
     ),
 };
@@ -624,56 +453,41 @@ export const nlpApi = {
 // ----------------------------------------------------
 export const mlApi = {
   getScore: (appId) => request(`/api/v1/ml/score/${appId}`, {}, { applicationId: appId, approvalProbability: 85.0, riskTier: "Low" }),
-  saveScore: (payload) => {
-    fireAndForgetPost("/api/v1/ml/score", payload);
-    return Promise.resolve(payload);
-  },
-  predict: (payload) => {
-    fireAndForgetPost("/api/v1/ml/score", {
-      applicationId: payload.applicationId || "APP-2024-0891",
-      approvalProbability: payload.probability || 88.5,
-      riskTier: payload.riskCategory || "Low",
+  saveScore: (payload) =>
+    request("/api/v1/ml/score", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  predict: async (payload) => {
+    await request("/api/v1/ml/score", {
+      method: "POST",
+      body: JSON.stringify({
+        applicationId: payload.applicationId || "APP-2024-0891",
+        approvalProbability: payload.probability || 88.5,
+        riskTier: payload.riskCategory || "Low",
+      }),
     });
-    return request(
-      "/api/v1/ml/predict",
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
-      },
-      {
-        applicationId: payload.applicationId || "APP-DEMO",
-        probability: 92.5,
-        riskCategory: "LOW",
-        topRiskFactors: ["Minor library journal deficit"],
-      }
-    );
-  },
-
-  runPreCheck: (payload) => {
-    const docComp = payload.documentCompletenessScore ?? 0;
-    const faculty = payload.facultyRatioScore ?? 60;
-    const infra = payload.infrastructureScore ?? 60;
-
-    let prob;
-    if (docComp <= 0) {
-      prob = 5;
-    } else if (docComp < 25) {
-      prob = Math.min(25, Math.max(8, Math.round(docComp * 1.2 + 8)));
-    } else if (docComp < 50) {
-      prob = Math.min(45, Math.max(20, Math.round(docComp * 0.8 + 12)));
-    } else {
-      let raw = faculty * 0.35 + infra * 0.3 + docComp * 0.35;
-      if (faculty < 50) raw -= 15;
-      if (infra < 50) raw -= 15;
-      prob = Math.min(98, Math.max(10, Math.round(raw)));
-    }
-
-    return Promise.resolve({
-      simulatedProbability: prob,
-      simulatedApprovalProbability: prob,
-      riskTier: prob >= 70 ? "Low" : prob >= 45 ? "Medium" : "High",
+    return request("/api/v1/ml/predict", {
+      method: "POST",
+      body: JSON.stringify(payload),
     });
   },
+
+  runPreCheck: (payload) =>
+    request("/api/v1/ml/pre-check", {
+      method: "POST",
+      body: JSON.stringify({
+        applicationId: payload.applicationId,
+        phdFacultyPct: payload.phdFacultyPct ?? payload.facultyRatioScore ?? 70,
+        facultyStudentRatio:
+          payload.facultyStudentRatio ||
+          ((payload.facultyRatioScore ?? 60) >= 75 ? "1:15" : "1:19"),
+        builtUpAreaSqFt: payload.builtUpAreaSqFt ?? payload.infrastructureScore ?? 60,
+        documentCompletenessScore: payload.documentCompletenessScore ?? 0,
+        facultyRatioScore: payload.facultyRatioScore ?? 60,
+        infrastructureScore: payload.infrastructureScore ?? 60,
+      }),
+    }),
 };
 
 // ----------------------------------------------------
@@ -768,6 +582,12 @@ export const aiApi = {
         ],
       }
     ),
+
+  reEvaluateAllReports: (normPayload) =>
+    request("/api/v1/ai/reports/re-evaluate-all", {
+      method: "POST",
+      body: JSON.stringify(normPayload || {}),
+    }),
 
   generateReport: (appId) =>
     request(

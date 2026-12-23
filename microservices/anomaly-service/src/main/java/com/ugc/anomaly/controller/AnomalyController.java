@@ -35,19 +35,34 @@ public class AnomalyController {
     @PostMapping("/{id}/resolve")
     public ResponseEntity<Map<String, Object>> resolveAnomalyPost(@PathVariable("id") String id) {
         boolean success = anomalyService.resolveAnomaly(id);
-        return ResponseEntity.ok(Map.of("id", id, "resolved", success, "status", "RESOLVED"));
+        if (!success) {
+            return ResponseEntity.status(404).body(Map.of("id", id, "resolved", false, "message", "Anomaly not found: " + id));
+        }
+        return ResponseEntity.ok(Map.of("id", id, "resolved", true, "status", "RESOLVED"));
     }
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Map<String, Object>> resolveAnomalyDelete(@PathVariable("id") String id) {
         boolean success = anomalyService.resolveAnomaly(id);
-        return ResponseEntity.ok(Map.of("id", id, "resolved", success, "status", "RESOLVED"));
+        if (!success) {
+            return ResponseEntity.status(404).body(Map.of("id", id, "resolved", false, "message", "Anomaly not found: " + id));
+        }
+        return ResponseEntity.ok(Map.of("id", id, "resolved", true, "status", "RESOLVED"));
     }
 
     @PostMapping("/{id}/dispatch-notice")
     public ResponseEntity<Map<String, Object>> dispatchNotice(@PathVariable("id") String id, @RequestBody(required = false) Map<String, String> body) {
         String noticeText = body != null ? body.get("noticeText") : null;
         return ResponseEntity.ok(anomalyService.dispatchNotice(id, noticeText));
+    }
+
+    @PostMapping("/{id}/reopen")
+    public ResponseEntity<Map<String, Object>> reopenAnomaly(@PathVariable("id") String id) {
+        boolean success = anomalyService.reopenAnomaly(id);
+        if (!success) {
+            return ResponseEntity.status(404).body(Map.of("id", id, "reopened", false, "message", "Anomaly not found: " + id));
+        }
+        return ResponseEntity.ok(Map.of("id", id, "reopened", true, "status", "ACTIVE"));
     }
 
     @GetMapping("/categories")

@@ -26,5 +26,8 @@ public class ApplicationResponse {
     private String stage;
     private Integer daysElapsed;
     private String cycle;
+    private String email;
+    private String notes;
+    private Boolean isTopPriority;
     private LocalDateTime submittedAt;
 }
